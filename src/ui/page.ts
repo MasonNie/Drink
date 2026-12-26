@@ -144,13 +144,15 @@ export function renderUiHtml(): string {
   .run-item {
     border: 1px solid transparent;
     border-radius: 8px;
-    padding: 9px 10px;
+    padding: 8px 10px;
     cursor: pointer;
     background: transparent;
     text-align: left;
+    outline: none;
     transition: background 0.12s, border-color 0.12s;
   }
   .run-item:hover { background: var(--bg-hover); }
+  .run-item:focus-visible { border-color: var(--accent); }
   .run-item.active {
     background: var(--bg-card);
     border-color: var(--accent);
@@ -160,6 +162,35 @@ export function renderUiHtml(): string {
     align-items: center;
     gap: 6px;
     margin-bottom: 4px;
+  }
+  .run-del-btn {
+    width: 20px;
+    height: 20px;
+    border-radius: 4px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--text-muted);
+    font-size: 14px;
+    line-height: 1;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    padding: 0;
+    flex-shrink: 0;
+    opacity: 0.35;
+    transition: opacity 0.12s, color 0.12s, background 0.12s, border-color 0.12s;
+  }
+  .run-item:hover .run-del-btn,
+  .run-item.active .run-del-btn,
+  .run-del-btn:focus-visible {
+    opacity: 0.85;
+  }
+  .run-del-btn:hover {
+    opacity: 1;
+    color: #ff7b72;
+    border-color: rgba(248, 81, 73, 0.45);
+    background: var(--red-soft);
   }
   .run-id-text {
     font-family: var(--mono);
@@ -249,6 +280,12 @@ export function renderUiHtml(): string {
     display: flex;
     flex-direction: column;
     gap: 14px;
+    min-height: 0;
+  }
+  .main-scroll.runs-mode {
+    overflow: hidden;
+    padding: 10px 14px;
+    gap: 10px;
   }
   .empty-state {
     flex: 1;
@@ -263,60 +300,61 @@ export function renderUiHtml(): string {
   }
   .empty-state h2 { margin: 0; font-size: 17px; color: var(--text); }
 
-  /* Header & KPI strip */
-  .header-card {
+  /* Compact single-screen Run Topbar */
+  .run-topbar {
     background: var(--bg-elev);
     border: 1px solid var(--border);
     border-radius: 10px;
-    padding: 14px 16px;
+    padding: 9px 12px;
     display: flex;
     flex-direction: column;
-    gap: 12px;
+    gap: 7px;
+    flex-shrink: 0;
   }
-  .header-top {
+  .topbar-row {
     display: flex;
-    align-items: flex-start;
+    align-items: center;
     justify-content: space-between;
-    gap: 12px;
+    gap: 10px;
     flex-wrap: wrap;
   }
-  .header-title {
+  .topbar-left {
     display: flex;
     align-items: center;
     gap: 8px;
+    min-width: 0;
+    flex: 1;
     flex-wrap: wrap;
   }
-  .header-title h1 {
+  .topbar-left h1 {
     margin: 0;
-    font-size: 17px;
+    font-size: 15px;
     font-family: var(--mono);
+    white-space: nowrap;
   }
-  .header-sub {
-    margin-top: 3px;
-    font-size: 12px;
+  .topbar-meta {
+    font-size: 11.5px;
     color: var(--text-dim);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
-  .header-actions {
+  .topbar-right {
     display: flex;
     align-items: center;
     gap: 8px;
-  }
-  .progress-row {
-    display: flex;
-    align-items: center;
-    gap: 12px;
-    flex-wrap: wrap;
+    flex-shrink: 0;
   }
   .progress-wrap {
-    flex: 1;
-    min-width: 180px;
+    min-width: 140px;
+    max-width: 240px;
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 7px;
   }
   .progress-bar {
     flex: 1;
-    height: 7px;
+    height: 6px;
     border-radius: 999px;
     background: var(--bg);
     border: 1px solid var(--border);
@@ -337,26 +375,36 @@ export function renderUiHtml(): string {
     white-space: nowrap;
   }
 
-  .kpi-grid {
+  .kpi-strip {
     display: grid;
     grid-template-columns: repeat(6, minmax(0, 1fr));
-    gap: 8px;
+    gap: 6px;
   }
   .kpi {
     background: var(--bg);
     border: 1px solid var(--border);
-    border-radius: 7px;
-    padding: 8px 10px;
+    border-radius: 6px;
+    padding: 5px 8px;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+  }
+  .kpi-top {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 6px;
     min-width: 0;
   }
   .kpi-label {
-    font-size: 11px;
+    font-size: 10.5px;
     color: var(--text-muted);
-    margin-bottom: 2px;
+    white-space: nowrap;
   }
   .kpi-val {
     font-family: var(--mono);
-    font-size: 14px;
+    font-size: 12.5px;
     font-weight: 700;
     color: var(--text);
     white-space: nowrap;
@@ -364,7 +412,7 @@ export function renderUiHtml(): string {
     text-overflow: ellipsis;
   }
   .kpi-sub {
-    font-size: 11px;
+    font-size: 10.5px;
     color: var(--text-dim);
     font-family: var(--mono);
     white-space: nowrap;
@@ -372,55 +420,53 @@ export function renderUiHtml(): string {
     text-overflow: ellipsis;
   }
 
-  /* Goal / Result banner */
-  .banner {
-    background: var(--bg-elev);
-    border: 1px solid var(--border);
-    border-radius: 10px;
-    padding: 12px 14px;
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-  }
-  .banner.achieved { border-color: rgba(63, 185, 80, 0.55); background: rgba(63, 185, 80, 0.06); }
-  .banner.exhausted, .banner.blocked, .banner.budget_exceeded { border-color: rgba(210, 153, 34, 0.5); background: rgba(210, 153, 34, 0.05); }
-  .banner.error, .banner.aborted { border-color: rgba(248, 81, 73, 0.5); background: rgba(248, 81, 73, 0.06); }
-  .banner-label {
-    font-size: 11px;
-    font-weight: 700;
-    color: var(--text-dim);
-    text-transform: uppercase;
-    letter-spacing: 0.5px;
+  .summary-strip {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 12px;
+    font-size: 11.5px;
+    color: var(--text-dim);
+    border-top: 1px solid var(--border);
+    padding-top: 6px;
+    min-width: 0;
+    flex-wrap: nowrap;
+    overflow: hidden;
   }
-  .banner-text {
-    font-size: 13px;
-    color: var(--text);
-    white-space: pre-wrap;
-    word-break: break-word;
-  }
-  .banner-meta {
+  .summary-seg {
     display: flex;
-    flex-wrap: wrap;
-    gap: 8px 14px;
-    font-size: 12px;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    flex: 1;
+    overflow: hidden;
+  }
+  .summary-seg-btn {
+    border: none;
+    background: transparent;
+    color: inherit;
+    padding: 0;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    max-width: 100%;
+    text-align: left;
+  }
+  .summary-seg-btn:hover .summary-text { color: var(--text); text-decoration: underline; }
+  .summary-text {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
     color: var(--text-dim);
   }
-  .banner-meta code {
-    font-family: var(--mono);
-    font-size: 11px;
-    color: var(--text);
-    background: var(--bg);
-    padding: 1px 5px;
-    border-radius: 4px;
-    border: 1px solid var(--border);
-  }
+  .summary-seg.achieved .summary-text { color: #7ee787; }
+  .summary-seg.exhausted .summary-text, .summary-seg.blocked .summary-text, .summary-seg.budget_exceeded .summary-text { color: #e3b341; }
+  .summary-seg.error .summary-text, .summary-seg.aborted .summary-text { color: #ff7b72; }
   .chip-fact {
     display: inline-flex;
     align-items: center;
-    padding: 1px 7px;
+    padding: 1px 6px;
     border-radius: 4px;
     border: 1px solid rgba(63, 185, 80, 0.45);
     background: var(--green-soft);
@@ -428,17 +474,39 @@ export function renderUiHtml(): string {
     font-family: var(--mono);
     font-size: 11px;
     cursor: pointer;
+    flex-shrink: 0;
   }
+  .chip-fact:hover { background: rgba(63, 185, 80, 0.28); }
+  .chip-step {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 6px;
+    border-radius: 4px;
+    border: 1px solid rgba(163, 113, 247, 0.45);
+    background: var(--purple-soft);
+    color: #d2a8ff;
+    font-family: var(--mono);
+    font-size: 11px;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+  .chip-step:hover { background: rgba(163, 113, 247, 0.28); }
 
-  /* Workspace 2-column grid */
-  .workspace {
+  /* Single-screen split workspace */
+  .run-split {
+    flex: 1;
+    min-height: 0;
     display: grid;
-    grid-template-columns: minmax(0, 1.35fr) minmax(320px, 0.95fr);
-    gap: 14px;
-    align-items: start;
+    grid-template-columns: minmax(0, 1.55fr) minmax(350px, 0.95fr);
+    gap: 10px;
+    overflow: hidden;
   }
-  .workspace.single {
+  .run-split.single {
     grid-template-columns: minmax(0, 1fr);
+  }
+  .run-split > .panel {
+    height: 100%;
+    min-height: 0;
   }
 
   .panel {
@@ -451,24 +519,26 @@ export function renderUiHtml(): string {
     overflow: hidden;
   }
   .panel-head {
-    padding: 10px 12px;
+    padding: 8px 11px;
     border-bottom: 1px solid var(--border);
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 8px;
     flex-wrap: wrap;
+    flex-shrink: 0;
   }
   .panel-title {
     font-weight: 600;
-    font-size: 13px;
+    font-size: 12.5px;
   }
   .tabs {
     display: flex;
     gap: 4px;
+    align-items: center;
   }
   .tab {
-    padding: 4px 10px;
+    padding: 3px 9px;
     border-radius: 6px;
     border: 1px solid transparent;
     background: transparent;
@@ -487,54 +557,148 @@ export function renderUiHtml(): string {
     padding: 12px;
     min-width: 0;
   }
+  .panel-scroll {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 10px 12px;
+  }
 
-  /* SVG DAG */
-  .dag-wrap {
-    overflow: auto;
-    background: var(--bg);
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    min-height: 220px;
-    max-height: 520px;
-    padding: 8px;
+  /* Single-screen SVG DAG Stage */
+  .dag-stage {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    padding: 8px 10px 10px;
+    gap: 6px;
+    overflow: hidden;
+  }
+  .dag-toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+    flex-shrink: 0;
   }
   .dag-legend {
     display: flex;
-    gap: 12px;
+    gap: 10px;
     flex-wrap: wrap;
     font-size: 11px;
     color: var(--text-dim);
-    margin-bottom: 8px;
   }
   .dag-legend span {
     display: inline-flex;
     align-items: center;
-    gap: 5px;
+    gap: 4px;
   }
-  .dag-node { cursor: pointer; }
-  .dag-node rect { transition: stroke-width 0.12s, filter 0.12s; }
-  .dag-node:hover rect { filter: brightness(1.18); }
-  .dag-node.selected rect { stroke-width: 2.5px !important; }
+  .dag-zoom {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .dag-zoom .btn {
+    padding: 2px 7px;
+    font-size: 11px;
+    font-family: var(--mono);
+  }
+  .dag-zoom .btn.active {
+    border-color: var(--accent);
+    background: var(--accent-soft);
+    color: #79b8ff;
+  }
+  .dag-canvas {
+    flex: 1;
+    min-height: 0;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    position: relative;
+  }
+  .dag-canvas.fit-mode {
+    overflow: hidden;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 4px;
+  }
+  .dag-canvas.fit-mode svg {
+    width: 100%;
+    height: 100%;
+    max-width: 100%;
+    max-height: 100%;
+    display: block;
+  }
+  .dag-canvas.zoom-mode {
+    overflow: auto;
+    padding: 8px;
+  }
+  .dag-canvas.zoom-mode svg {
+    display: block;
+  }
+  .dag-node { cursor: pointer; transition: opacity 0.14s; }
+  .dag-node rect.node-box { transition: stroke-width 0.12s, filter 0.12s; }
+  .dag-node:hover rect.node-box { filter: brightness(1.18); }
+  .dag-node.dimmed { opacity: 0.35; }
+  .dag-node.selected { opacity: 1; }
+  .dag-node.selected rect.node-box {
+    stroke-width: 2.6px !important;
+    filter: drop-shadow(0 0 6px rgba(76, 154, 255, 0.45));
+  }
+  .dag-edge { transition: opacity 0.14s; pointer-events: none; }
   @keyframes nodePulse {
     0%, 100% { stroke-opacity: 1; }
     50% { stroke-opacity: 0.35; }
   }
-  .dag-node.running rect { animation: nodePulse 1.4s infinite; }
+  .dag-node.running rect.node-box { animation: nodePulse 1.4s infinite; }
 
   .node-detail {
-    margin-top: 12px;
     background: var(--bg);
     border: 1px solid var(--border);
     border-radius: 8px;
-    padding: 12px;
+    padding: 11px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .node-detail-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
   }
   .node-detail h3 {
-    margin: 0 0 8px;
+    margin: 0;
     font-size: 13px;
     font-family: var(--mono);
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 7px;
+    flex-wrap: wrap;
+  }
+  .chip-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+    align-items: center;
+  }
+  .attempt-list {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+  .attempt-item {
+    background: var(--bg-elev);
+    border: 1px solid var(--border);
+    border-radius: 5px;
+    padding: 5px 8px;
+    font-family: var(--mono);
+    font-size: 11px;
+    color: var(--text-dim);
+    word-break: break-word;
   }
 
   /* Rounds & 3-field Facts */
@@ -635,8 +799,19 @@ export function renderUiHtml(): string {
     gap: 4px;
     flex-wrap: wrap;
   }
+  .stream-toolbar {
+    padding: 6px 10px;
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    flex-wrap: wrap;
+    flex-shrink: 0;
+  }
   .stream-list {
-    max-height: 620px;
+    flex: 1;
+    min-height: 0;
     overflow-y: auto;
     padding: 10px;
     display: flex;
@@ -797,14 +972,195 @@ export function renderUiHtml(): string {
 
   .muted { color: var(--text-muted); }
 
+  /* Sidebar nav switch */
+  .nav-switch {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 6px;
+    padding: 8px 10px;
+    border-bottom: 1px solid var(--border);
+    background: var(--bg-elev);
+  }
+  .nav-btn {
+    padding: 6px 8px;
+    border-radius: 6px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--text-dim);
+    cursor: pointer;
+    font-size: 12px;
+    font-weight: 600;
+    transition: background 0.12s, border-color 0.12s, color 0.12s;
+  }
+  .nav-btn:hover { background: var(--bg-hover); color: var(--text); }
+  .nav-btn.active {
+    background: var(--bg-card);
+    border-color: var(--accent);
+    color: var(--text);
+  }
+
+  /* Config Center */
+  .cfg-shell {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+  .cfg-head {
+    background: var(--bg-elev);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 12px 16px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+  .cfg-head h1 { margin: 0; font-size: 16px; }
+  .cfg-layout {
+    display: grid;
+    grid-template-columns: 270px minmax(0, 1fr);
+    gap: 14px;
+    align-items: start;
+  }
+  .cfg-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    max-height: 68vh;
+    overflow-y: auto;
+  }
+  .cfg-item {
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    padding: 8px 10px;
+    background: var(--bg);
+    text-align: left;
+    cursor: pointer;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+  .cfg-item:hover { background: var(--bg-hover); }
+  .cfg-item.active {
+    background: var(--bg-card);
+    border-color: var(--accent);
+  }
+  .cfg-item-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+  }
+  .cfg-item-name {
+    font-family: var(--mono);
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .cfg-section-title {
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--text-dim);
+    border-bottom: 1px solid var(--border);
+    padding-bottom: 5px;
+    margin: 6px 0 2px;
+  }
+  .cfg-actions {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+    padding-top: 10px;
+    border-top: 1px solid var(--border);
+  }
+  .cfg-actions-group {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .status-banner {
+    border-radius: 7px;
+    padding: 8px 11px;
+    font-size: 12px;
+    border: 1px solid var(--border);
+    background: var(--bg);
+    word-break: break-word;
+    white-space: pre-wrap;
+  }
+  .status-banner.ok {
+    border-color: rgba(63, 185, 80, 0.5);
+    background: var(--green-soft);
+    color: #56d364;
+  }
+  .status-banner.err {
+    border-color: rgba(248, 81, 73, 0.5);
+    background: var(--red-soft);
+    color: #ff7b72;
+  }
+  .status-banner.info {
+    border-color: rgba(76, 154, 255, 0.45);
+    background: var(--accent-soft);
+    color: #79b8ff;
+  }
+  details.cfg-adv {
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    background: var(--bg);
+    padding: 8px 10px;
+  }
+  details.cfg-adv summary {
+    cursor: pointer;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text-dim);
+  }
+  .secret-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 12px;
+  }
+  .secret-table th, .secret-table td {
+    text-align: left;
+    padding: 8px 10px;
+    border-bottom: 1px solid var(--border);
+    vertical-align: middle;
+  }
+  .secret-table th {
+    color: var(--text-muted);
+    font-weight: 600;
+    font-size: 11px;
+    text-transform: uppercase;
+  }
+  .secret-input {
+    background: var(--bg);
+    border: 1px solid var(--border-strong);
+    border-radius: 6px;
+    padding: 5px 8px;
+    width: 100%;
+    min-width: 150px;
+    font-family: var(--mono);
+    font-size: 12px;
+  }
+
   @media (max-width: 1180px) {
-    .kpi-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-    .workspace { grid-template-columns: minmax(0, 1fr); }
+    .main-scroll.runs-mode { overflow-y: auto; }
+    .kpi-strip { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    .run-split { grid-template-columns: minmax(0, 1fr); overflow: visible; flex: none; }
+    .run-split > .panel { height: auto; min-height: 360px; }
+    .dag-canvas { min-height: 320px; }
+    .cfg-layout { grid-template-columns: minmax(0, 1fr); }
   }
   @media (max-width: 760px) {
     .app { grid-template-columns: 1fr; grid-template-rows: 220px 1fr; }
     .sidebar { border-right: none; border-bottom: 1px solid var(--border); }
-    .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .kpi-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .summary-strip { flex-wrap: wrap; }
     .form-grid { grid-template-columns: 1fr; }
   }
 </style>
@@ -815,6 +1171,10 @@ export function renderUiHtml(): string {
     <div class="sidebar-head">
       <div class="brand"><span class="brand-dot"></span><span>Drink Console</span></div>
       <button class="btn btn-primary" id="btnOpenLaunch" type="button">+ 新建运行</button>
+    </div>
+    <div class="nav-switch">
+      <button class="nav-btn active" id="navRuns" type="button">运行监控</button>
+      <button class="nav-btn" id="navConfig" type="button">配置中心</button>
     </div>
     <div class="run-list" id="runList">
       <div class="muted" style="padding:16px 8px;text-align:center;">正在加载运行列表...</div>
@@ -922,10 +1282,21 @@ export function renderUiHtml(): string {
     selectedRunId: null,
     detail: null,
     activeTab: 'dag',
+    rightTab: null,
+    dagZoom: 'fit',
     selectedNodeId: null,
     streamFilter: 'all',
     autoScroll: true,
-    configs: { tasks: [], models: [] },
+    configs: { configsDir: '', envFile: '', tasks: [], models: [], secrets: [] },
+    builtinCatalog: { providers: [] },
+    mainView: 'runs',
+    cfgTab: 'models',
+    taskEditorMode: 'form',
+    selectedModelFile: null,
+    selectedTaskFile: null,
+    cfgMsg: null,
+    cfgTestResult: null,
+    cfgTesting: false,
     lastRunsSig: '',
     lastDetailSig: '',
     detailTimer: null,
@@ -999,7 +1370,7 @@ export function renderUiHtml(): string {
 
   function computeRunsSig(runs) {
     return runs.map(function (r) {
-      return [r.runId, r.status, r.livePhase, r.elapsedSec, r.factsCount, r.bashCalls, r.totalTokens].join(':');
+      return [r.runId, r.status, r.livePhase, r.elapsedSec, r.factsCount, r.bashCalls, r.totalTokens, r.isManagedByUi ? '1' : '0'].join(':');
     }).join('|');
   }
 
@@ -1011,8 +1382,58 @@ export function renderUiHtml(): string {
     return [
       d.runId, d.status, lp.currentPhase, lp.elapsedSec, lp.currentStepBashCalls,
       gLen, tLen, d.metrics ? d.metrics.totalTokens : 0,
-      state.activeTab, state.selectedNodeId || '', state.streamFilter
+      state.activeTab, state.rightTab || '', String(state.dagZoom), state.selectedNodeId || '', state.streamFilter
     ].join('|');
+  }
+
+  function syncMainScrollMode() {
+    var ms = document.getElementById('mainScroll');
+    if (!ms) return;
+    ms.classList.toggle('runs-mode', state.mainView === 'runs' && Boolean(state.detail));
+  }
+
+  function deleteRun(runId) {
+    if (!runId) return;
+    if (!confirm('确认永久删除运行记录 "' + runId + '" 及其日志与工作区文件？此操作不可撤销。')) return;
+    function sendDelete(force) {
+      var url = '/api/runs/' + encodeURIComponent(runId) + (force ? '?force=1' : '');
+      return fetch(url, { method: 'DELETE' }).then(function (res) {
+        return res.json().then(function (data) {
+          return { ok: res.ok, status: res.status, data: data };
+        });
+      });
+    }
+    sendDelete(false).then(function (res) {
+      if (!res.ok) {
+        var msg = (res.data && res.data.error) || ('HTTP ' + res.status);
+        if (res.status === 409 && msg.indexOf('force=1') !== -1) {
+          if (confirm(msg + '\n\n如确认外部进程已退出，是否强制删除？')) {
+            return sendDelete(true);
+          }
+          return null;
+        }
+        throw new Error(msg);
+      }
+      return res;
+    }).then(function (res) {
+      if (!res) return;
+      if (!res.ok) {
+        throw new Error((res.data && res.data.error) || ('HTTP ' + res.status));
+      }
+      state.runs = state.runs.filter(function (r) { return r.runId !== runId; });
+      if (state.selectedRunId === runId) {
+        state.selectedRunId = state.runs[0] ? state.runs[0].runId : null;
+        state.detail = null;
+        state.selectedNodeId = null;
+        state.rightTab = null;
+        state.lastDetailSig = '';
+      }
+      state.lastRunsSig = '';
+      renderRunList();
+      refreshAll();
+    }).catch(function (err) {
+      alert('删除失败: ' + err.message);
+    });
   }
 
   function renderRunList() {
@@ -1028,26 +1449,58 @@ export function renderUiHtml(): string {
       var cls = 'run-item' + (isActive ? ' active' : '');
       var archBadge = r.arch === 'v1' ? '<span class="badge v1">V1</span>' : (r.arch === 'baseline' ? '<span class="badge baseline">BASE</span>' : '<span class="badge">?</span>');
       var stCls = statusBadgeClass(r.status);
-      html += '<button type="button" class="' + cls + '" data-run-id="' + escHtml(r.runId) + '">';
+      html += '<div role="button" tabindex="0" class="' + cls + '" data-run-id="' + escHtml(r.runId) + '">';
       html += '<div class="run-item-top">';
       html += '<span class="status-dot ' + escHtml(stCls) + '"></span>';
       html += '<span class="run-id-text" title="' + escHtml(r.runId) + '">' + escHtml(r.runId) + '</span>';
       html += archBadge;
+      if (!r.isManagedByUi) {
+        html += '<button type="button" class="run-del-btn" data-delete-run="' + escHtml(r.runId) + '" title="删除运行记录">×</button>';
+      }
       html += '</div>';
       html += '<div class="run-item-meta">';
       html += '<span>' + escHtml(r.livePhase) + '</span>';
       html += '<span>' + fmtSec(r.elapsedSec) + '</span>';
       html += '</div>';
       html += '<div class="run-item-sub">' + escHtml(r.modelLabel) + ' · bash ' + r.bashCalls + (r.arch === 'v1' ? (' · fact ' + r.factsCount) : '') + '</div>';
-      html += '</button>';
+      html += '</div>';
     }
     el.innerHTML = html;
-    var btns = el.querySelectorAll('.run-item');
-    for (var j = 0; j < btns.length; j++) {
-      btns[j].addEventListener('click', function () {
+    var items = el.querySelectorAll('.run-item');
+    for (var j = 0; j < items.length; j++) {
+      items[j].addEventListener('click', function () {
         selectRun(this.getAttribute('data-run-id'));
       });
+      items[j].addEventListener('keydown', function (ev) {
+        if (ev.key === 'Enter' || ev.key === ' ') {
+          ev.preventDefault();
+          selectRun(this.getAttribute('data-run-id'));
+        }
+      });
     }
+    var delBtns = el.querySelectorAll('[data-delete-run]');
+    for (var k = 0; k < delBtns.length; k++) {
+      delBtns[k].addEventListener('click', function (ev) {
+        ev.stopPropagation();
+        deleteRun(this.getAttribute('data-delete-run'));
+      });
+    }
+  }
+
+  function truncVisual(text, maxUnits) {
+    var s = String(text == null ? '' : text).replace(/\s+/g, ' ').trim();
+    var units = 0;
+    var out = '';
+    for (var i = 0; i < s.length; i++) {
+      var code = s.charCodeAt(i);
+      var w = code <= 127 ? 1 : 1.85;
+      if (units + w > maxUnits) {
+        return out + '…';
+      }
+      out += s.charAt(i);
+      units += w;
+    }
+    return out;
   }
 
   function buildDagSvg(detail) {
@@ -1055,166 +1508,330 @@ export function renderUiHtml(): string {
     if (!gs || !gs.goal) {
       return '<div class="muted" style="padding:20px;text-align:center;">等待 FGS 图事件初始化...</div>';
     }
-    var nodes = [];
-    var edges = [];
-    var pos = {};
-    var nodeW = 196;
-    var nodeH = 56;
-    var colGap = 28;
-    var rowGap = 44;
 
-    var centerX = 330;
-    nodes.push({
-      id: gs.goal.goalId,
-      kind: 'goal',
-      title: gs.goal.goalId + ' · Goal',
-      sub: gs.goal.objective,
-      status: 'goal'
-    });
-    pos[gs.goal.goalId] = { x: centerX, y: 20, w: 230, h: 58 };
-
-    var rounds = [];
-    var roundMap = {};
-    for (var i = 0; i < gs.stepOrder.length; i++) {
-      var sid = gs.stepOrder[i];
-      var s = gs.steps[sid];
-      if (!s) continue;
-      if (!roundMap[s.outerRound]) {
-        roundMap[s.outerRound] = { round: s.outerRound, steps: [], facts: [] };
-        rounds.push(roundMap[s.outerRound]);
-      }
-      roundMap[s.outerRound].steps.push(s);
-    }
-    for (var j = 0; j < gs.factOrder.length; j++) {
-      var fid = gs.factOrder[j];
-      var f = gs.facts[fid];
-      if (!f) continue;
-      if (!roundMap[f.outerRound]) {
-        roundMap[f.outerRound] = { round: f.outerRound, steps: [], facts: [] };
-        rounds.push(roundMap[f.outerRound]);
-      }
-      roundMap[f.outerRound].facts.push(f);
-    }
-    rounds.sort(function (a, b) { return a.round - b.round; });
-
-    var curY = 20 + 58 + rowGap;
-    var maxW = 680;
     var activeStepId = detail.liveProgress && detail.liveProgress.isRunning ? detail.liveProgress.currentStepId : null;
+    var columns = [];
+    columns.push({ kind: 'goal', id: gs.goal.goalId, goal: gs.goal });
 
-    for (var rIdx = 0; rIdx < rounds.length; rIdx++) {
-      var grp = rounds[rIdx];
-      var sCount = grp.steps.length;
-      if (sCount > 0) {
-        var totalSW = sCount * nodeW + (sCount - 1) * colGap;
-        maxW = Math.max(maxW, totalSW + 80);
-        var startX = Math.max(24, (maxW - totalSW) / 2);
-        for (var si = 0; si < sCount; si++) {
-          var step = grp.steps[si];
-          var sx = startX + si * (nodeW + colGap);
-          pos[step.stepId] = { x: sx, y: curY, w: nodeW, h: nodeH };
-          nodes.push({
-            id: step.stepId,
-            kind: 'step',
-            title: step.stepId + ' · R' + step.outerRound + ' (' + step.status + ')',
-            sub: step.objective,
-            status: step.status,
-            isActive: step.stepId === activeStepId
-          });
-          if (step.basedOnFactIds && step.basedOnFactIds.length > 0) {
-            for (var bi = 0; bi < step.basedOnFactIds.length; bi++) {
-              edges.push({ from: step.basedOnFactIds[bi], to: step.stepId, kind: 'basedOn' });
-            }
-          } else {
-            edges.push({ from: gs.goal.goalId, to: step.stepId, kind: 'goalStep' });
-          }
+    var attachedFactIds = {};
+    for (var si = 0; si < gs.stepOrder.length; si++) {
+      var sid = gs.stepOrder[si];
+      var step = gs.steps[sid];
+      if (!step) continue;
+      var stepFacts = [];
+      for (var fi = 0; fi < gs.factOrder.length; fi++) {
+        var fid = gs.factOrder[fi];
+        var f = gs.facts[fid];
+        if (f && f.stepId === sid) {
+          stepFacts.push(f);
+          attachedFactIds[fid] = true;
         }
-        curY += nodeH + rowGap;
       }
+      columns.push({ kind: 'round', step: step, facts: stepFacts });
+    }
 
-      var fCount = grp.facts.length;
-      if (fCount > 0) {
-        var totalFW = fCount * nodeW + (fCount - 1) * colGap;
-        maxW = Math.max(maxW, totalFW + 80);
-        var fStartX = Math.max(24, (maxW - totalFW) / 2);
-        for (var fi = 0; fi < fCount; fi++) {
-          var fact = grp.facts[fi];
-          var fx = fStartX + fi * (nodeW + colGap);
-          pos[fact.factId] = { x: fx, y: curY, w: nodeW, h: nodeH };
-          nodes.push({
-            id: fact.factId,
-            kind: 'fact',
-            title: fact.factId + ' · Fact',
-            sub: fact.claim,
-            status: 'fact'
-          });
-          edges.push({ from: fact.stepId, to: fact.factId, kind: 'stepFact' });
-        }
-        curY += nodeH + rowGap;
+    // Defensive: include any facts whose stepId was not in stepOrder
+    var orphanFacts = [];
+    for (var ofi = 0; ofi < gs.factOrder.length; ofi++) {
+      var ofid = gs.factOrder[ofi];
+      if (!attachedFactIds[ofid] && gs.facts[ofid]) {
+        orphanFacts.push(gs.facts[ofid]);
       }
+    }
+    if (orphanFacts.length > 0) {
+      columns.push({
+        kind: 'round',
+        step: null,
+        facts: orphanFacts
+      });
     }
 
     if (gs.stop) {
-      var stopId = 'stop';
-      var stopLabel = 'Stop · ' + (gs.stop.outcome || gs.stop.reason);
-      pos[stopId] = { x: Math.max(24, (maxW - 220) / 2), y: curY, w: 220, h: 54 };
-      nodes.push({
-        id: stopId,
-        kind: 'stop',
-        title: stopLabel,
-        sub: gs.stop.summary,
-        status: gs.stop.outcome || gs.stop.reason
-      });
-      if (gs.stop.supportingFactIds && gs.stop.supportingFactIds.length > 0) {
-        for (var ci = 0; ci < gs.stop.supportingFactIds.length; ci++) {
-          edges.push({ from: gs.stop.supportingFactIds[ci], to: stopId, kind: 'support' });
-        }
-      } else if (gs.stepOrder.length > 0) {
-        edges.push({ from: gs.stepOrder[gs.stepOrder.length - 1], to: stopId, kind: 'goalStep' });
-      }
-      curY += 54 + 28;
+      columns.push({ kind: 'stop', id: 'stop', stop: gs.stop });
     }
 
-    // Re-center Goal node against final maxW
-    pos[gs.goal.goalId].x = Math.max(24, (maxW - pos[gs.goal.goalId].w) / 2);
+    var totalCols = columns.length;
+    var colsPerRow = totalCols;
+    if (totalCols <= 6) {
+      colsPerRow = totalCols;
+    } else if (totalCols <= 12) {
+      colsPerRow = Math.ceil(totalCols / 2);
+    } else if (totalCols <= 18) {
+      colsPerRow = Math.ceil(totalCols / 3);
+    } else {
+      colsPerRow = Math.min(8, Math.ceil(Math.sqrt(totalCols * 1.65)));
+    }
+    colsPerRow = Math.max(1, colsPerRow);
 
-    var svg = '<svg width="100%" viewBox="0 0 ' + maxW + ' ' + Math.max(200, curY) + '" xmlns="http://www.w3.org/2000/svg">';
+    var unitW = 148;
+    var colGap = 24;
+    var padX = 18;
+    var padY = 18;
+    var rowGap = 40;
+    var roundHeadH = 20;
+    var stepH = 48;
+    var factH = 38;
+    var factGap = 8;
+    var innerPad = 8;
+    var boxW = unitW - 16;
+
+    var rows = [];
+    for (var ci = 0; ci < totalCols; ci += colsPerRow) {
+      rows.push(columns.slice(ci, ci + colsPerRow));
+    }
+
+    var rowMeta = [];
+    var curY = padY;
+    for (var ri = 0; ri < rows.length; ri++) {
+      var rCols = rows[ri];
+      var maxFacts = 1;
+      for (var rci = 0; rci < rCols.length; rci++) {
+        var col = rCols[rci];
+        if (col.kind === 'round' && col.facts.length > maxFacts) {
+          maxFacts = col.facts.length;
+        }
+      }
+      var rowH = roundHeadH + 4 + stepH + 14 + maxFacts * factH + (maxFacts - 1) * factGap + innerPad;
+      rowMeta.push({ y: curY, h: rowH, bottom: curY + rowH });
+      curY += rowH + (ri < rows.length - 1 ? rowGap : 0);
+    }
+
+    var svgW = padX * 2 + colsPerRow * unitW + (colsPerRow - 1) * colGap;
+    var svgH = Math.max(180, curY + padY);
+
+    var pos = {};
+    var colBoxes = [];
+    var nodes = [];
+    var causalEdges = [];
+    var stepFactLinks = [];
+    var familyLinks = [];
+
+    for (var rIdx = 0; rIdx < rows.length; rIdx++) {
+      var rowCols = rows[rIdx];
+      var rm = rowMeta[rIdx];
+      for (var cIdx = 0; cIdx < rowCols.length; cIdx++) {
+        var cItem = rowCols[cIdx];
+        var colX = padX + cIdx * (unitW + colGap);
+        colBoxes.push({ x: colX, y: rm.y, w: unitW, h: rm.h, row: rIdx, col: cIdx, item: cItem });
+
+        if (cItem.kind === 'goal') {
+          var gh = 64;
+          var gy = rm.y + Math.round((rm.h - gh) / 2);
+          pos[cItem.id] = { x: colX + 8, y: gy, w: boxW, h: gh, row: rIdx, col: cIdx };
+          nodes.push({
+            id: cItem.id,
+            kind: 'goal',
+            label: cItem.id + ' · Goal',
+            sub: truncVisual(cItem.goal.objective, 18),
+            tooltip: cItem.id + '\n' + cItem.goal.objective
+          });
+        } else if (cItem.kind === 'stop') {
+          var sth = 64;
+          var sty = rm.y + Math.round((rm.h - sth) / 2);
+          var stopOutcome = cItem.stop.outcome || cItem.stop.reason;
+          pos[cItem.id] = { x: colX + 8, y: sty, w: boxW, h: sth, row: rIdx, col: cIdx };
+          nodes.push({
+            id: cItem.id,
+            kind: 'stop',
+            status: stopOutcome,
+            label: 'Stop · ' + truncVisual(stopOutcome, 11),
+            sub: truncVisual(cItem.stop.summary, 18),
+            tooltip: 'Stop (' + cItem.stop.reason + (cItem.stop.outcome ? ' / ' + cItem.stop.outcome : '') + ')\n' + cItem.stop.summary
+          });
+          var sup = cItem.stop.supportingFactIds || [];
+          for (var sfi = 0; sfi < sup.length; sfi++) {
+            causalEdges.push({ from: sup[sfi], to: cItem.id, kind: 'support' });
+          }
+        } else if (cItem.kind === 'round') {
+          var sObj = cItem.step;
+          var stepX = colX + 8;
+          var stepY = rm.y + roundHeadH + 4;
+          if (sObj) {
+            var isAct = sObj.stepId === activeStepId;
+            var shortSt = isAct ? 'run' : (sObj.status === 'completed' ? 'ok' : (sObj.status === 'planned' ? 'plan' : 'err'));
+            pos[sObj.stepId] = { x: stepX, y: stepY, w: boxW, h: stepH, row: rIdx, col: cIdx };
+            nodes.push({
+              id: sObj.stepId,
+              kind: 'step',
+              status: sObj.status,
+              isActive: isAct,
+              label: sObj.stepId,
+              badge: shortSt,
+              sub: truncVisual(sObj.objective, 18),
+              tooltip: sObj.stepId + ' (R' + sObj.outerRound + ' · ' + sObj.status + ')\n目标: ' + sObj.objective + '\n假设: ' + sObj.hypothesis
+            });
+            var based = sObj.basedOnFactIds || [];
+            for (var bi = 0; bi < based.length; bi++) {
+              causalEdges.push({ from: based[bi], to: sObj.stepId, kind: 'basedOn' });
+            }
+          }
+
+          var fyStart = stepY + stepH + 14;
+          if (cItem.facts.length > 0) {
+            for (var j = 0; j < cItem.facts.length; j++) {
+              var fact = cItem.facts[j];
+              var fy = fyStart + j * (factH + factGap);
+              pos[fact.factId] = { x: stepX, y: fy, w: boxW, h: factH, row: rIdx, col: cIdx };
+              nodes.push({
+                id: fact.factId,
+                kind: 'fact',
+                label: fact.factId,
+                sub: truncVisual(fact.claim, 18),
+                tooltip: fact.factId + '\n结论: ' + fact.claim + '\n条件: ' + fact.condition
+              });
+              if (sObj) {
+                stepFactLinks.push({
+                  x: stepX + boxW / 2,
+                  y1: j === 0 ? (stepY + stepH) : (fy - factGap),
+                  y2: fy,
+                  from: sObj.stepId,
+                  to: fact.factId
+                });
+                familyLinks.push({ a: sObj.stepId, b: fact.factId });
+              }
+            }
+          }
+        }
+      }
+    }
+
+    var selId = state.selectedNodeId;
+    var relatedIds = null;
+    if (selId && pos[selId]) {
+      relatedIds = {};
+      relatedIds[selId] = true;
+      for (var ce = 0; ce < causalEdges.length; ce++) {
+        var edge = causalEdges[ce];
+        if (edge.from === selId || edge.to === selId) {
+          relatedIds[edge.from] = true;
+          relatedIds[edge.to] = true;
+        }
+      }
+      for (var fl = 0; fl < familyLinks.length; fl++) {
+        var fam = familyLinks[fl];
+        if (fam.a === selId || fam.b === selId) {
+          relatedIds[fam.a] = true;
+          relatedIds[fam.b] = true;
+        }
+      }
+    }
+
+    var isFit = state.dagZoom === 'fit';
+    var zoomNum = isFit ? 1 : Number(state.dagZoom || 1);
+    var sizeAttrs = isFit
+      ? 'preserveAspectRatio="xMidYMid meet"'
+      : ('width="' + Math.round(svgW * zoomNum) + '" height="' + Math.round(svgH * zoomNum) + '"');
+
+    var svg = '<svg id="dagSvg" ' + sizeAttrs + ' viewBox="0 0 ' + svgW + ' ' + svgH + '" xmlns="http://www.w3.org/2000/svg">';
     svg += '<defs>';
-    svg += '<marker id="arrGray" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto"><path d="M0,0 L7,3.5 L0,7 z" fill="#4c5d73"/></marker>';
-    svg += '<marker id="arrGreen" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto"><path d="M0,0 L7,3.5 L0,7 z" fill="#3fb950"/></marker>';
-    svg += '<marker id="arrBlue" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto"><path d="M0,0 L7,3.5 L0,7 z" fill="#4c9aff"/></marker>';
+    svg += '<marker id="arrGray" markerWidth="6" markerHeight="6" refX="5" refY="3" orient="auto"><path d="M0,0 L6,3 L0,6 z" fill="#4c5d73"/></marker>';
+    svg += '<marker id="arrBlue" markerWidth="6" markerHeight="6" refX="5" refY="3" orient="auto"><path d="M0,0 L6,3 L0,6 z" fill="#4c9aff"/></marker>';
+    svg += '<marker id="arrGreen" markerWidth="6" markerHeight="6" refX="5" refY="3" orient="auto"><path d="M0,0 L6,3 L0,6 z" fill="#3fb950"/></marker>';
     svg += '</defs>';
 
-    for (var ei = 0; ei < edges.length; ei++) {
-      var e = edges[ei];
-      var p1 = pos[e.from];
-      var p2 = pos[e.to];
-      if (!p1 || !p2) continue;
-      var x1 = p1.x + p1.w / 2;
-      var y1 = p1.y + p1.h;
-      var x2 = p2.x + p2.w / 2;
-      var y2 = p2.y;
-      var midY = (y1 + y2) / 2;
-      var stroke = '#4c5d73';
-      var dash = '';
-      var marker = 'url(#arrGray)';
-      var sw = '1.4';
-      if (e.kind === 'basedOn') {
-        stroke = '#4c9aff';
-        dash = ' stroke-dasharray="4 3"';
-        marker = 'url(#arrBlue)';
-      } else if (e.kind === 'support') {
-        stroke = '#3fb950';
-        marker = 'url(#arrGreen)';
-        sw = '2';
-      } else if (e.kind === 'stepFact') {
-        stroke = '#6e8ca8';
+    // Layer 1: Round column containers
+    for (var cbi = 0; cbi < colBoxes.length; cbi++) {
+      var cb = colBoxes[cbi];
+      if (cb.item.kind !== 'round') continue;
+      var stepRec = cb.item.step;
+      var isColAct = stepRec && stepRec.stepId === activeStepId;
+      svg += '<rect x="' + cb.x + '" y="' + cb.y + '" width="' + cb.w + '" height="' + cb.h + '" rx="8" fill="#131922" stroke="' + (isColAct ? '#4c9aff' : '#263140') + '" stroke-width="' + (isColAct ? '1.3' : '1') + '" />';
+      if (stepRec) {
+        var bCount = (stepRec.attempts && stepRec.attempts.length) || 0;
+        svg += '<text x="' + (cb.x + 9) + '" y="' + (cb.y + 14) + '" fill="#8b9ab0" font-size="10" font-weight="700" font-family="ui-monospace, Menlo, Consolas, monospace">R' + stepRec.outerRound + '</text>';
+        svg += '<text x="' + (cb.x + cb.w - 9) + '" y="' + (cb.y + 14) + '" fill="#6e7b8c" font-size="9.5" text-anchor="end" font-family="ui-monospace, Menlo, Consolas, monospace">' + bCount + ' bash</text>';
+      } else {
+        svg += '<text x="' + (cb.x + 9) + '" y="' + (cb.y + 14) + '" fill="#8b9ab0" font-size="10" font-weight="700">Facts</text>';
       }
-      svg += '<path d="M ' + x1 + ' ' + y1 + ' C ' + x1 + ' ' + midY + ', ' + x2 + ' ' + midY + ', ' + x2 + ' ' + y2 + '" fill="none" stroke="' + stroke + '" stroke-width="' + sw + '"' + dash + ' marker-end="' + marker + '" opacity="0.85" />';
+      if (stepRec && cb.item.facts.length === 0) {
+        var emptyY = cb.y + roundHeadH + 4 + stepH + 14;
+        var emptyTxt = isColAct ? '执行中...' : '无 Fact';
+        var emptyColor = isColAct ? '#79b8ff' : '#6e7b8c';
+        var emptyBorder = isColAct ? '#305a8f' : '#263140';
+        svg += '<rect x="' + (cb.x + 8) + '" y="' + emptyY + '" width="' + boxW + '" height="28" rx="6" fill="#10151c" stroke="' + emptyBorder + '" stroke-dasharray="3 2" />';
+        svg += '<text x="' + (cb.x + cb.w / 2) + '" y="' + (emptyY + 18) + '" fill="' + emptyColor + '" font-size="10" text-anchor="middle">' + emptyTxt + '</text>';
+      }
     }
 
+    // Layer 2: Sequence connectors between adjacent columns (and row wraps)
+    for (var seqi = 0; seqi < colBoxes.length - 1; seqi++) {
+      var curB = colBoxes[seqi];
+      var nextB = colBoxes[seqi + 1];
+      if (curB.row === nextB.row) {
+        var sy = Math.round(curB.y + Math.min(curB.h * 0.45, roundHeadH + 4 + stepH / 2));
+        var sx1 = curB.x + curB.w + 2;
+        var sx2 = nextB.x - 3;
+        svg += '<path class="dag-edge" d="M ' + sx1 + ' ' + sy + ' L ' + sx2 + ' ' + sy + '" fill="none" stroke="#4c5d73" stroke-width="1.4" opacity="0.55" marker-end="url(#arrGray)" />';
+      } else {
+        var gutterY = rowMeta[curB.row].bottom + Math.round(rowGap / 2);
+        var wx1 = curB.x + Math.round(curB.w / 2);
+        var wy1 = curB.y + curB.h + 2;
+        var wx2 = nextB.x + Math.round(nextB.w / 2);
+        var wy2 = nextB.y - 3;
+        svg += '<path class="dag-edge" d="M ' + wx1 + ' ' + wy1 + ' L ' + wx1 + ' ' + gutterY + ' L ' + wx2 + ' ' + gutterY + ' L ' + wx2 + ' ' + wy2 + '" fill="none" stroke="#4c5d73" stroke-width="1.3" opacity="0.45" marker-end="url(#arrGray)" />';
+      }
+    }
+
+    // Layer 3: Intra-column step -> fact vertical links
+    for (var lki = 0; lki < stepFactLinks.length; lki++) {
+      var lk = stepFactLinks[lki];
+      var lkDim = relatedIds && (!relatedIds[lk.from] || !relatedIds[lk.to]);
+      svg += '<path class="dag-edge" d="M ' + lk.x + ' ' + (lk.y1 + 1) + ' L ' + lk.x + ' ' + (lk.y2 - 2) + '" fill="none" stroke="#5c7894" stroke-width="1.2" opacity="' + (lkDim ? '0.15' : '0.75') + '" marker-end="url(#arrGray)" />';
+    }
+
+    // Helper to build causal edge path cleanly through inter-row gutters
+    function renderCausalPath(e, isActiveEdge, idxOffset) {
+      var p1 = pos[e.from];
+      var p2 = pos[e.to];
+      if (!p1 || !p2) return '';
+      var isSupport = e.kind === 'support';
+      var stroke = isSupport ? '#3fb950' : '#4c9aff';
+      var marker = isSupport ? 'url(#arrGreen)' : 'url(#arrBlue)';
+      var dash = isSupport ? '' : ' stroke-dasharray="4 3"';
+      var opacity = selId ? (isActiveEdge ? '0.95' : '0.08') : (isSupport ? '0.6' : '0.22');
+      var sw = selId && isActiveEdge ? '2.2' : (isSupport ? '1.6' : '1.2');
+      var jitter = ((idxOffset % 5) - 2) * 3;
+      var x1 = Math.round(p1.x + p1.w / 2);
+      var y1 = Math.round(p1.y + p1.h);
+      var x2 = Math.round(p2.x + p2.w / 2);
+      var y2 = Math.round(p2.y);
+
+      var d = '';
+      if (p1.row === p2.row) {
+        if (isSupport) {
+          var arcY = rowMeta[p1.row].bottom + 14 + jitter;
+          d = 'M ' + x1 + ' ' + y1 + ' C ' + x1 + ' ' + arcY + ', ' + x2 + ' ' + arcY + ', ' + x2 + ' ' + (p2.y + p2.h + 2);
+        } else {
+          var topY = rowMeta[p1.row].y - 12 + jitter;
+          var xStart = Math.round(p1.x + p1.w);
+          var yStart = Math.round(p1.y + p1.h / 2);
+          d = 'M ' + xStart + ' ' + yStart + ' C ' + (xStart + 16) + ' ' + yStart + ', ' + (x2 - 12) + ' ' + topY + ', ' + x2 + ' ' + (y2 - 2);
+        }
+      } else {
+        var midY = rowMeta[p1.row].bottom + Math.round(rowGap / 2) + jitter;
+        d = 'M ' + x1 + ' ' + y1 + ' L ' + x1 + ' ' + midY + ' C ' + x1 + ' ' + midY + ', ' + x2 + ' ' + midY + ', ' + x2 + ' ' + (y2 - 2);
+      }
+      return '<path class="dag-edge" d="' + d + '" fill="none" stroke="' + stroke + '" stroke-width="' + sw + '"' + dash + ' opacity="' + opacity + '" marker-end="' + marker + '" />';
+    }
+
+    // Layer 4: Inactive causal edges first, active on top
+    var activeEdgeSvgs = [];
+    for (var ei = 0; ei < causalEdges.length; ei++) {
+      var ceObj = causalEdges[ei];
+      var isActEdge = Boolean(selId && (ceObj.from === selId || ceObj.to === selId));
+      if (isActEdge) {
+        activeEdgeSvgs.push(renderCausalPath(ceObj, true, ei));
+      } else {
+        svg += renderCausalPath(ceObj, false, ei);
+      }
+    }
+    svg += activeEdgeSvgs.join('');
+
+    // Layer 5: Interactive Nodes
     for (var ni = 0; ni < nodes.length; ni++) {
       var n = nodes[ni];
       var np = pos[n.id];
+      if (!np) continue;
       var fill = '#1b222c';
       var border = '#394659';
       var titleColor = '#e6edf3';
@@ -1236,13 +1853,25 @@ export function renderUiHtml(): string {
         border = isAch ? '#3fb950' : '#d29922';
         titleColor = isAch ? '#56d364' : '#e3b341';
       }
-      var nCls = 'dag-node' + (state.selectedNodeId === n.id ? ' selected' : '') + (n.isActive ? ' running' : '');
-      var shortSub = String(n.sub || '').replace(/\s+/g, ' ').trim();
-      if (shortSub.length > 26) shortSub = shortSub.slice(0, 26) + '…';
+      var isSel = selId === n.id;
+      var isDim = Boolean(relatedIds && !relatedIds[n.id]);
+      var nCls = 'dag-node' + (isSel ? ' selected' : '') + (isDim ? ' dimmed' : '') + (n.isActive ? ' running' : '');
+
       svg += '<g class="' + nCls + '" data-node-id="' + escHtml(n.id) + '">';
-      svg += '<rect x="' + np.x + '" y="' + np.y + '" width="' + np.w + '" height="' + np.h + '" rx="8" fill="' + fill + '" stroke="' + border + '" stroke-width="1.5" />';
-      svg += '<text x="' + (np.x + 10) + '" y="' + (np.y + 21) + '" fill="' + titleColor + '" font-size="11.5" font-weight="700" font-family="ui-monospace, Menlo, Consolas, monospace">' + escHtml(n.title) + '</text>';
-      svg += '<text x="' + (np.x + 10) + '" y="' + (np.y + 40) + '" fill="#b5c2d1" font-size="11">' + escHtml(shortSub) + '</text>';
+      svg += '<title>' + escHtml(n.tooltip || n.label) + '</title>';
+      svg += '<rect class="node-box" x="' + np.x + '" y="' + np.y + '" width="' + np.w + '" height="' + np.h + '" rx="7" fill="' + fill + '" stroke="' + border + '" stroke-width="1.4" />';
+
+      if (n.kind === 'fact') {
+        svg += '<text x="' + (np.x + 8) + '" y="' + (np.y + 15) + '" fill="' + titleColor + '" font-size="10.5" font-weight="700" font-family="ui-monospace, Menlo, Consolas, monospace">' + escHtml(n.label) + '</text>';
+        svg += '<text x="' + (np.x + 8) + '" y="' + (np.y + 29) + '" fill="#b5c2d1" font-size="9.5">' + escHtml(n.sub) + '</text>';
+      } else if (n.kind === 'step') {
+        svg += '<text x="' + (np.x + 8) + '" y="' + (np.y + 18) + '" fill="' + titleColor + '" font-size="11" font-weight="700" font-family="ui-monospace, Menlo, Consolas, monospace">' + escHtml(n.label) + '</text>';
+        svg += '<text x="' + (np.x + np.w - 8) + '" y="' + (np.y + 18) + '" fill="' + titleColor + '" font-size="9.5" text-anchor="end" font-family="ui-monospace, Menlo, Consolas, monospace">' + escHtml(n.badge || '') + '</text>';
+        svg += '<text x="' + (np.x + 8) + '" y="' + (np.y + 36) + '" fill="#b5c2d1" font-size="10">' + escHtml(n.sub) + '</text>';
+      } else {
+        svg += '<text x="' + (np.x + 8) + '" y="' + (np.y + 24) + '" fill="' + titleColor + '" font-size="11" font-weight="700" font-family="ui-monospace, Menlo, Consolas, monospace">' + escHtml(n.label) + '</text>';
+        svg += '<text x="' + (np.x + 8) + '" y="' + (np.y + 44) + '" fill="#b5c2d1" font-size="10">' + escHtml(n.sub) + '</text>';
+      }
       svg += '</g>';
     }
 
@@ -1275,14 +1904,37 @@ export function renderUiHtml(): string {
 
   function renderSelectedNodeDetail(detail) {
     var gs = detail.graphState;
-    if (!gs) return '';
-    var id = state.selectedNodeId;
-    if (!id) {
-      return '<div class="node-detail muted">点击上方任意节点查看详情（Goal / Step / 三字段 Fact / Stop）。</div>';
+    if (!gs) {
+      return '<div class="muted" style="padding:18px;text-align:center;">等待 FGS 图事件初始化...</div>';
     }
+    var explicitId = state.selectedNodeId;
+    var id = explicitId;
+    var autoFallback = false;
+    if (!id) {
+      autoFallback = true;
+      var lp = detail.liveProgress || {};
+      if (gs.stop && !lp.isRunning) {
+        id = 'stop';
+      } else if (lp.isRunning && lp.currentStepId && gs.steps[lp.currentStepId]) {
+        id = lp.currentStepId;
+      } else if (gs.goal) {
+        id = gs.goal.goalId;
+      }
+    }
+    if (!id) {
+      return '<div class="node-detail muted">点击左侧流程图任意节点查看详情。</div>';
+    }
+
+    var hintHtml = autoFallback
+      ? '<div class="stream-note">点击左侧流程图任意节点查看详情（当前自动展示关键节点）。</div>'
+      : '';
+    var clearBtn = explicitId
+      ? '<button type="button" class="btn" id="btnClearNode" style="padding:2px 7px;font-size:11px;">清除高亮</button>'
+      : '';
+
     if (gs.goal && id === gs.goal.goalId) {
-      return '<div class="node-detail">' +
-        '<h3>' + escHtml(gs.goal.goalId) + ' <span class="badge running">Goal</span></h3>' +
+      return hintHtml + '<div class="node-detail">' +
+        '<div class="node-detail-head"><h3>' + escHtml(gs.goal.goalId) + ' <span class="badge running">Goal</span></h3>' + clearBtn + '</div>' +
         '<div class="field-row"><strong>objective:</strong> ' + escHtml(gs.goal.objective) + '</div>' +
         '<div class="field-row"><strong>endpoints:</strong> ' + escHtml((gs.goal.target.endpoints || []).join(', ')) + '</div>' +
         (gs.goal.target.notes ? '<div class="field-row"><strong>notes:</strong> ' + escHtml(gs.goal.target.notes) + '</div>' : '') +
@@ -1292,32 +1944,70 @@ export function renderUiHtml(): string {
       var supHtml = (gs.stop.supportingFactIds || []).map(function (fid) {
         return '<button type="button" class="chip-fact" data-jump-node="' + escHtml(fid) + '">' + escHtml(fid) + '</button>';
       }).join(' ');
-      return '<div class="node-detail">' +
-        '<h3>Stop <span class="badge ' + statusBadgeClass(gs.stop.outcome || gs.stop.reason) + '">' + escHtml(gs.stop.outcome || gs.stop.reason) + '</span></h3>' +
+      return hintHtml + '<div class="node-detail">' +
+        '<div class="node-detail-head"><h3>Stop <span class="badge ' + statusBadgeClass(gs.stop.outcome || gs.stop.reason) + '">' + escHtml(gs.stop.outcome || gs.stop.reason) + '</span></h3>' + clearBtn + '</div>' +
         '<div class="field-row"><strong>reason:</strong> ' + escHtml(gs.stop.reason) + '</div>' +
-        (supHtml ? '<div class="field-row" style="margin-top:4px;"><strong>supportingFactIds:</strong> ' + supHtml + '</div>' : '') +
-        '<div class="field-row" style="margin-top:6px;"><strong>summary:</strong> ' + escHtml(gs.stop.summary) + '</div>' +
+        (supHtml ? '<div class="field-row"><div class="chip-row"><strong>supportingFactIds:</strong> ' + supHtml + '</div></div>' : '') +
+        '<div class="field-row"><strong>summary:</strong> ' + escHtml(gs.stop.summary) + '</div>' +
         '</div>';
     }
     if (gs.facts[id]) {
-      return '<div class="node-detail">' + renderFactCard(gs.facts[id]) + '</div>';
+      var f = gs.facts[id];
+      var downstream = [];
+      for (var dsi = 0; dsi < gs.stepOrder.length; dsi++) {
+        var ds = gs.steps[gs.stepOrder[dsi]];
+        if (ds && ds.basedOnFactIds && ds.basedOnFactIds.indexOf(id) !== -1) {
+          downstream.push(ds.stepId);
+        }
+      }
+      var htmlF = hintHtml + '<div class="node-detail">';
+      htmlF += '<div class="node-detail-head"><h3>' + escHtml(f.factId) + ' <span class="badge ok">Fact · R' + f.outerRound + '</span></h3>' + clearBtn + '</div>';
+      htmlF += '<div class="chip-row">';
+      if (f.stepId && gs.steps[f.stepId]) {
+        htmlF += '<span class="stream-note">来源 Step:</span><button type="button" class="chip-step" data-jump-node="' + escHtml(f.stepId) + '">' + escHtml(f.stepId) + '</button>';
+      }
+      if (downstream.length > 0) {
+        htmlF += '<span class="stream-note" style="margin-left:6px;">下游引用:</span>';
+        for (var dwi = 0; dwi < downstream.length; dwi++) {
+          htmlF += '<button type="button" class="chip-step" data-jump-node="' + escHtml(downstream[dwi]) + '">' + escHtml(downstream[dwi]) + '</button>';
+        }
+      }
+      htmlF += '</div>';
+      htmlF += renderFactCard(f);
+      htmlF += '</div>';
+      return htmlF;
     }
     if (gs.steps[id]) {
       var s = gs.steps[id];
-      var html = '<div class="node-detail">';
-      html += '<h3>' + escHtml(s.stepId) + ' · R' + s.outerRound + ' <span class="badge decide">' + escHtml(s.status) + '</span></h3>';
+      var html = hintHtml + '<div class="node-detail">';
+      html += '<div class="node-detail-head"><h3>' + escHtml(s.stepId) + ' · R' + s.outerRound + ' <span class="badge decide">' + escHtml(s.status) + '</span></h3>' + clearBtn + '</div>';
       html += '<div class="field-row"><strong>objective:</strong> ' + escHtml(s.objective) + '</div>';
       html += '<div class="field-row"><strong>hypothesis:</strong> ' + escHtml(s.hypothesis) + '</div>';
-      html += '<div class="field-row"><strong>basedOnFactIds:</strong> ' + escHtml((s.basedOnFactIds || []).join(', ') || 'none') + '</div>';
+      if (s.basedOnFactIds && s.basedOnFactIds.length > 0) {
+        html += '<div class="chip-row"><strong style="font-size:12px;">basedOnFactIds:</strong>';
+        for (var bfi = 0; bfi < s.basedOnFactIds.length; bfi++) {
+          html += '<button type="button" class="chip-fact" data-jump-node="' + escHtml(s.basedOnFactIds[bfi]) + '">' + escHtml(s.basedOnFactIds[bfi]) + '</button>';
+        }
+        html += '</div>';
+      } else {
+        html += '<div class="field-row"><strong>basedOnFactIds:</strong> none</div>';
+      }
+      if (s.factIds && s.factIds.length > 0) {
+        html += '<div class="chip-row"><strong style="font-size:12px;">产出的 Facts:</strong>';
+        for (var pfi = 0; pfi < s.factIds.length; pfi++) {
+          html += '<button type="button" class="chip-fact" data-jump-node="' + escHtml(s.factIds[pfi]) + '">' + escHtml(s.factIds[pfi]) + '</button>';
+        }
+        html += '</div>';
+      }
       if (s.summary) {
-        html += '<div class="field-row" style="margin-top:4px;"><strong>summary:</strong> ' + escHtml(s.summary) + '</div>';
+        html += '<div class="field-row"><strong>summary:</strong> ' + escHtml(s.summary) + '</div>';
       }
       if (s.attempts && s.attempts.length > 0) {
-        html += '<div style="margin-top:8px;display:flex;flex-direction:column;gap:4px;">';
+        html += '<div class="attempt-list">';
         for (var i = 0; i < s.attempts.length; i++) {
           var a = s.attempts[i];
           var tag = a.timedOut ? 'TIMEOUT' : ('exit=' + (a.exitCode == null ? 'null' : a.exitCode));
-          html += '<div class="stream-note" style="font-family:var(--mono);">• [' + escHtml(tag) + (a.durationMs != null ? ' | ' + fmtDur(a.durationMs) : '') + (a.repeat ? ' | repeat' : '') + '] ' + escHtml(a.commandPreview);
+          html += '<div class="attempt-item">• [' + escHtml(tag) + (a.durationMs != null ? ' | ' + fmtDur(a.durationMs) : '') + (a.repeat ? ' | repeat' : '') + '] ' + escHtml(a.commandPreview);
           if (a.outputRef) {
             html += ' <button type="button" class="btn-link" data-output-ref="' + escHtml(a.outputRef) + '">查看输出</button>';
           }
@@ -1439,6 +2129,7 @@ export function renderUiHtml(): string {
   function renderMain() {
     var container = document.getElementById('mainScroll');
     var d = state.detail;
+    syncMainScrollMode();
     if (!d) {
       container.innerHTML = '<div class="empty-state"><h2>选择左侧运行或发起新运行</h2><div>实时查看 FGS 因果图、条件化 Fact、Execute 进度与工具输出落盘内容。</div></div>';
       return;
@@ -1451,127 +2142,183 @@ export function renderUiHtml(): string {
     var runEnd = [].concat(d.traceEvents || []).reverse().find(function (e) { return e.type === 'run_end'; });
     var stopEv = d.graphState && d.graphState.stop;
     var modelLabel = runStart ? (runStart.provider + '/' + runStart.modelId) : (d.snapshot ? (d.snapshot.modelProfile.provider + '/' + d.snapshot.modelProfile.modelId) : 'unknown');
+    var taskLabel = d.snapshot ? d.snapshot.task.taskId : (runStart ? runStart.taskId : '');
     var targetObj = (d.graphState && d.graphState.goal) ? d.graphState.goal : (d.snapshot ? { objective: d.snapshot.task.objective, target: d.snapshot.task.target } : null);
     var cacheDenom = (m.totalInputTokens || 0) + (m.totalCacheReadTokens || 0);
     var cacheRate = cacheDenom > 0 ? (m.totalCacheReadTokens / cacheDenom) : null;
     var wallPct = lp.maxWallTimeSec ? Math.min(100, Math.round((lp.elapsedSec / lp.maxWallTimeSec) * 100)) : 0;
     var fillCls = lp.isRunning ? '' : (d.status === 'achieved' || d.status === 'completed' ? 'done' : 'warn');
+    var isV1 = d.arch === 'v1';
+    var effRightTab = isV1 ? (state.rightTab || (lp.isRunning ? 'stream' : 'detail')) : 'stream';
+
+    // Capture existing scroll positions before re-render
+    var prevStreamEl = document.getElementById('streamList');
+    var prevStreamScroll = prevStreamEl ? prevStreamEl.scrollTop : 0;
+    var prevDetailEl = document.getElementById('detailScroll');
+    var prevDetailScroll = prevDetailEl ? prevDetailEl.scrollTop : 0;
+    var prevRoundsEl = document.getElementById('roundsScroll');
+    var prevRoundsScroll = prevRoundsEl ? prevRoundsEl.scrollTop : 0;
+    var prevDagEl = document.getElementById('dagCanvas');
+    var prevDagScrollL = prevDagEl ? prevDagEl.scrollLeft : 0;
+    var prevDagScrollT = prevDagEl ? prevDagEl.scrollTop : 0;
 
     var html = '';
 
-    // Header + KPI
-    html += '<section class="header-card">';
-    html += '<div class="header-top"><div>';
-    html += '<div class="header-title"><h1>' + escHtml(d.runId) + '</h1>';
-    html += '<span class="badge ' + (d.arch === 'v1' ? 'v1' : 'baseline') + '">' + (d.arch === 'v1' ? 'V1' : 'BASELINE') + '</span>';
-    html += '<span class="badge ' + stCls + '">' + escHtml(statusText(d.status)) + ' · ' + escHtml(lp.currentPhase || '') + '</span></div>';
-    html += '<div class="header-sub">' + escHtml(modelLabel) + ' · task: ' + escHtml(d.snapshot ? d.snapshot.task.taskId : (runStart ? runStart.taskId : '')) + '</div>';
-    html += '</div><div class="header-actions">';
+    // Compact Topbar
+    html += '<section class="run-topbar">';
+    html += '<div class="topbar-row">';
+    html += '<div class="topbar-left">';
+    html += '<h1>' + escHtml(d.runId) + '</h1>';
+    html += '<span class="badge ' + (isV1 ? 'v1' : 'baseline') + '">' + (isV1 ? 'V1' : 'BASELINE') + '</span>';
+    html += '<span class="badge ' + stCls + '">' + escHtml(statusText(d.status)) + ' · ' + escHtml(lp.currentPhase || '') + '</span>';
+    html += '<span class="topbar-meta" title="' + escHtml(modelLabel + ' · task: ' + taskLabel) + '">' + escHtml(modelLabel) + (taskLabel ? (' · ' + escHtml(taskLabel)) : '') + '</span>';
+    html += '</div>';
+    html += '<div class="topbar-right">';
+    if (lp.maxWallTimeSec) {
+      html += '<div class="progress-wrap"><div class="progress-bar"><div class="progress-fill ' + fillCls + '" style="width:' + wallPct + '%"></div></div><span class="progress-label">' + fmtSec(lp.elapsedSec) + ' / ' + fmtSec(lp.maxWallTimeSec) + '</span></div>';
+    } else {
+      html += '<span class="progress-label">' + fmtSec(lp.elapsedSec) + '</span>';
+    }
+    if (isV1 && lp.isRunning && lp.currentStepId && lp.stepBashBudget) {
+      html += '<span class="badge execute">' + escHtml(lp.currentStepId) + ' ' + lp.currentStepBashCalls + '/' + lp.stepBashBudget + '</span>';
+    }
+    if (lp.maxTotalBashCalls) {
+      html += '<span class="badge">Bash ' + lp.totalBashCalls + '/' + lp.maxTotalBashCalls + '</span>';
+    }
     if (lp.isRunning && lp.isManagedByUi) {
       html += '<button class="btn btn-danger" id="btnAbortRun" type="button">中止运行</button>';
     }
+    if (!lp.isManagedByUi) {
+      html += '<button class="btn btn-danger" id="btnDeleteRun" type="button">删除记录</button>';
+    }
     html += '</div></div>';
 
-    html += '<div class="progress-row">';
-    if (lp.maxWallTimeSec) {
-      html += '<div class="progress-wrap"><div class="progress-bar"><div class="progress-fill ' + fillCls + '" style="width:' + wallPct + '%"></div></div><span class="progress-label">墙钟 ' + fmtSec(lp.elapsedSec) + ' / ' + fmtSec(lp.maxWallTimeSec) + '</span></div>';
-    } else {
-      html += '<span class="progress-label">墙钟 ' + fmtSec(lp.elapsedSec) + '</span>';
-    }
-    if (d.arch === 'v1' && lp.isRunning && lp.currentStepId && lp.stepBashBudget) {
-      html += '<span class="badge execute">Step ' + escHtml(lp.currentStepId) + ' Bash: ' + lp.currentStepBashCalls + ' / ' + lp.stepBashBudget + '</span>';
-    }
-    if (lp.maxTotalBashCalls) {
-      html += '<span class="badge">总 Bash 上限: ' + lp.totalBashCalls + ' / ' + lp.maxTotalBashCalls + '</span>';
-    }
+    // Compact 6-col KPI strip
+    html += '<div class="kpi-strip">';
+    html += '<div class="kpi"><div class="kpi-top"><span class="kpi-label">耗时</span><span class="kpi-val">' + fmtSec(lp.elapsedSec) + '</span></div><div class="kpi-sub">' + (lp.isRunning ? '进行中' : '已结束') + '</div></div>';
+    html += '<div class="kpi"><div class="kpi-top"><span class="kpi-label">LLM Calls</span><span class="kpi-val">' + fmtNum(m.totalLlmCalls) + '</span></div><div class="kpi-sub">' + (isV1 ? ('D=' + m.decideLlmCalls + ' · E=' + m.executeLlmCalls) : ('Base=' + m.baselineLlmCalls)) + '</div></div>';
+    html += '<div class="kpi"><div class="kpi-top"><span class="kpi-label">Tokens</span><span class="kpi-val">' + fmtNum(m.totalTokens) + '</span></div><div class="kpi-sub">unc=' + fmtNum(m.totalUncachedTokens) + ' · hit ' + fmtPct(cacheRate) + '</div></div>';
+    html += '<div class="kpi"><div class="kpi-top"><span class="kpi-label">Bash</span><span class="kpi-val">' + fmtNum(m.totalBashCalls) + '</span></div><div class="kpi-sub">repeat ' + fmtNum(m.repeatBashCalls) + ' (' + fmtPct(m.actionRepeatRate) + ')</div></div>';
+    html += '<div class="kpi"><div class="kpi-top"><span class="kpi-label">Facts</span><span class="kpi-val">' + (d.graphState ? d.graphState.factOrder.length : '—') + '</span></div><div class="kpi-sub">' + (isV1 ? ('通过率 ' + fmtPct(m.factSubmitAcceptRate)) : '无图模式') + '</div></div>';
+    html += '<div class="kpi"><div class="kpi-top"><span class="kpi-label">截断</span><span class="kpi-val">' + fmtNum(m.longOutputCount) + '</span></div><div class="kpi-sub">Decide ' + fmtPct(m.decideTokenRatio) + '</div></div>';
     html += '</div>';
 
-    html += '<div class="kpi-grid">';
-    html += '<div class="kpi"><div class="kpi-label">耗时</div><div class="kpi-val">' + fmtSec(lp.elapsedSec) + '</div><div class="kpi-sub">' + (lp.isRunning ? '进行中' : '已结束') + '</div></div>';
-    html += '<div class="kpi"><div class="kpi-label">LLM Calls</div><div class="kpi-val">' + fmtNum(m.totalLlmCalls) + '</div><div class="kpi-sub">' + (d.arch === 'v1' ? ('D=' + m.decideLlmCalls + ' · E=' + m.executeLlmCalls) : ('Base=' + m.baselineLlmCalls)) + '</div></div>';
-    html += '<div class="kpi"><div class="kpi-label">Tokens</div><div class="kpi-val">' + fmtNum(m.totalTokens) + '</div><div class="kpi-sub">unc=' + fmtNum(m.totalUncachedTokens) + ' · hit ' + fmtPct(cacheRate) + '</div></div>';
-    html += '<div class="kpi"><div class="kpi-label">Bash</div><div class="kpi-val">' + fmtNum(m.totalBashCalls) + '</div><div class="kpi-sub">repeat ' + fmtNum(m.repeatBashCalls) + ' (' + fmtPct(m.actionRepeatRate) + ')</div></div>';
-    html += '<div class="kpi"><div class="kpi-label">Facts</div><div class="kpi-val">' + (d.graphState ? d.graphState.factOrder.length : '—') + '</div><div class="kpi-sub">' + (d.arch === 'v1' ? ('通过率 ' + fmtPct(m.factSubmitAcceptRate)) : '无图模式') + '</div></div>';
-    html += '<div class="kpi"><div class="kpi-label">长输出截断</div><div class="kpi-val">' + fmtNum(m.longOutputCount) + '</div><div class="kpi-sub">Decide 占比 ' + fmtPct(m.decideTokenRatio) + '</div></div>';
-    html += '</div></section>';
-
-    // Goal banner
-    if (targetObj) {
-      html += '<section class="banner">';
-      html += '<div class="banner-label">Goal 目标</div>';
-      html += '<div class="banner-text">' + escHtml(targetObj.objective) + '</div>';
-      html += '<div class="banner-meta"><span>endpoints: <code>' + escHtml((targetObj.target.endpoints || []).join(', ')) + '</code></span>';
-      if (targetObj.target.notes) html += '<span>notes: ' + escHtml(targetObj.target.notes) + '</span>';
-      html += '</div></section>';
-    }
-
-    // Final Outcome Banner
-    if (!lp.isRunning && (runEnd || stopEv || d.summary)) {
-      var finReason = (runEnd && runEnd.stopReason) || (stopEv && stopEv.reason) || (d.summary && d.summary.stopReason) || '';
-      var finOutcome = (runEnd && runEnd.outcome) || (stopEv && stopEv.outcome) || (d.summary && d.summary.outcome) || '';
-      var finSummary = (runEnd && runEnd.summary) || (stopEv && stopEv.summary) || (d.summary && d.summary.summary) || '';
-      var supIds = (stopEv && stopEv.supportingFactIds) || [];
-      var bCls = statusBadgeClass(finOutcome || finReason);
-      html += '<section class="banner ' + escHtml(bCls) + '">';
-      html += '<div class="banner-label">终态结果 <span class="badge ' + escHtml(bCls) + '">' + escHtml(finReason + (finOutcome ? ' (' + finOutcome + ')' : '')) + '</span></div>';
-      html += '<div class="banner-text">' + escHtml(finSummary) + '</div>';
-      if (supIds.length > 0) {
-        html += '<div class="banner-meta"><span>supportingFactIds: ' + supIds.map(function (fid) {
-          return '<button type="button" class="chip-fact" data-jump-node="' + escHtml(fid) + '">' + escHtml(fid) + '</button>';
-        }).join(' ') + '</span></div>';
+    // Compact single-line Goal / Outcome strip
+    var hasFin = !lp.isRunning && (runEnd || stopEv || d.summary);
+    if (targetObj || hasFin) {
+      html += '<div class="summary-strip">';
+      if (targetObj) {
+        var goalId = d.graphState && d.graphState.goal ? d.graphState.goal.goalId : '';
+        if (isV1 && goalId) {
+          html += '<div class="summary-seg"><button type="button" class="summary-seg-btn" data-jump-node="' + escHtml(goalId) + '" title="' + escHtml(targetObj.objective) + '"><span class="badge running">Goal</span><span class="summary-text">' + escHtml(targetObj.objective) + '</span></button></div>';
+        } else {
+          html += '<div class="summary-seg" title="' + escHtml(targetObj.objective) + '"><span class="badge running">Goal</span><span class="summary-text">' + escHtml(targetObj.objective) + '</span></div>';
+        }
       }
-      html += '</section>';
+      if (hasFin) {
+        var finReason = (runEnd && runEnd.stopReason) || (stopEv && stopEv.reason) || (d.summary && d.summary.stopReason) || '';
+        var finOutcome = (runEnd && runEnd.outcome) || (stopEv && stopEv.outcome) || (d.summary && d.summary.outcome) || '';
+        var finSummary = (runEnd && runEnd.summary) || (stopEv && stopEv.summary) || (d.summary && d.summary.summary) || '';
+        var supIds = (stopEv && stopEv.supportingFactIds) || [];
+        var bCls = statusBadgeClass(finOutcome || finReason);
+        html += '<div class="summary-seg ' + escHtml(bCls) + '" style="flex:1.1;">';
+        if (isV1 && stopEv) {
+          html += '<button type="button" class="summary-seg-btn" data-jump-node="stop" title="' + escHtml(finSummary) + '"><span class="badge ' + escHtml(bCls) + '">' + escHtml(finOutcome || finReason) + '</span><span class="summary-text">' + escHtml(finSummary) + '</span></button>';
+        } else {
+          html += '<span class="badge ' + escHtml(bCls) + '">' + escHtml(finOutcome || finReason) + '</span><span class="summary-text" title="' + escHtml(finSummary) + '">' + escHtml(finSummary) + '</span>';
+        }
+        for (var sfi = 0; sfi < Math.min(supIds.length, 4); sfi++) {
+          html += '<button type="button" class="chip-fact" data-jump-node="' + escHtml(supIds[sfi]) + '">' + escHtml(supIds[sfi]) + '</button>';
+        }
+        if (supIds.length > 4) {
+          html += '<span class="stream-note">+' + (supIds.length - 4) + '</span>';
+        }
+        html += '</div>';
+      }
+      html += '</div>';
     }
 
-    // Workspace
-    var isV1 = d.arch === 'v1';
-    html += '<section class="workspace' + (isV1 ? '' : ' single') + '">';
+    html += '</section>';
+
+    // Single-screen split workspace
+    html += '<section class="run-split' + (isV1 ? '' : ' single') + '">';
 
     if (isV1) {
       html += '<div class="panel">';
       html += '<div class="panel-head"><div class="tabs">';
-      html += '<button type="button" class="tab' + (state.activeTab === 'dag' ? ' active' : '') + '" data-tab="dag">FGS 因果图</button>';
+      html += '<button type="button" class="tab' + (state.activeTab === 'dag' ? ' active' : '') + '" data-tab="dag">FGS 流程图</button>';
       html += '<button type="button" class="tab' + (state.activeTab === 'rounds' ? ' active' : '') + '" data-tab="rounds">分轮卡片流</button>';
       html += '</div><span class="stream-note">' + (d.graphState ? (d.graphState.stepOrder.length + ' Steps · ' + d.graphState.factOrder.length + ' Facts') : '') + '</span></div>';
-      html += '<div class="panel-body">';
       if (state.activeTab === 'dag') {
-        html += '<div class="dag-legend"><span>● 蓝: Goal / 运行中</span><span>● 紫: Step</span><span>● 绿: Fact / supportingFact</span><span>虚线: basedOnFactIds</span></div>';
-        html += '<div class="dag-wrap">' + buildDagSvg(d) + '</div>';
-        html += renderSelectedNodeDetail(d);
+        var isFit = state.dagZoom === 'fit';
+        var zoomLabel = isFit ? '适配' : (Math.round(Number(state.dagZoom) * 100) + '%');
+        html += '<div class="dag-stage">';
+        html += '<div class="dag-toolbar">';
+        html += '<div class="dag-legend"><span>● 蓝: Goal/运行</span><span>● 紫: Step</span><span>● 绿: Fact/支撑</span><span>虚线: basedOn</span></div>';
+        html += '<div class="dag-zoom">';
+        html += '<button type="button" class="btn' + (isFit ? ' active' : '') + '" data-dag-zoom="fit">一屏适配</button>';
+        html += '<button type="button" class="btn" data-dag-zoom="out">-</button>';
+        html += '<button type="button" class="btn' + (!isFit && Number(state.dagZoom) === 1 ? ' active' : '') + '" data-dag-zoom="1">' + zoomLabel + '</button>';
+        html += '<button type="button" class="btn" data-dag-zoom="in">+</button>';
+        html += '</div></div>';
+        html += '<div class="dag-canvas ' + (isFit ? 'fit-mode' : 'zoom-mode') + '" id="dagCanvas">' + buildDagSvg(d) + '</div>';
+        html += '</div>';
       } else {
-        html += renderRoundsView(d);
+        html += '<div class="panel-scroll" id="roundsScroll">' + renderRoundsView(d) + '</div>';
       }
-      html += '</div></div>';
+      html += '</div>';
     }
 
-    // Stream panel
+    // Right panel: Node Detail + Live Progress Stream
     html += '<div class="panel">';
-    html += '<div class="panel-head"><span class="panel-title">实时进度流</span>';
-    html += '<div class="stream-filters">';
-    var filters = [['all', '全部'], ['bash', 'Bash'], ['fact', 'Fact'], ['llm', 'LLM']];
-    for (var fi = 0; fi < filters.length; fi++) {
-      var fv = filters[fi];
-      html += '<button type="button" class="tab' + (state.streamFilter === fv[0] ? ' active' : '') + '" data-filter="' + fv[0] + '">' + fv[1] + '</button>';
+    html += '<div class="panel-head">';
+    if (isV1) {
+      html += '<div class="tabs">';
+      html += '<button type="button" class="tab' + (effRightTab === 'detail' ? ' active' : '') + '" data-right-tab="detail">节点详情</button>';
+      html += '<button type="button" class="tab' + (effRightTab === 'stream' ? ' active' : '') + '" data-right-tab="stream">实时进度流</button>';
+      html += '</div>';
+      html += '<span class="stream-note">' + (effRightTab === 'detail' ? (state.selectedNodeId ? escHtml(state.selectedNodeId) : '自动焦点') : (d.traceEvents ? (d.traceEvents.length + ' 事件') : '')) + '</span>';
+    } else {
+      html += '<span class="panel-title">实时进度流</span>';
+      html += '<span class="stream-note">' + (d.traceEvents ? (d.traceEvents.length + ' 事件') : '') + '</span>';
     }
-    html += '<label class="checkbox-line" style="margin-left:6px;"><input type="checkbox" id="chkAutoScroll"' + (state.autoScroll ? ' checked' : '') + ' />自动滚底</label>';
-    html += '</div></div>';
-    html += '<div class="stream-list" id="streamList">' + renderStream(d) + '</div>';
+    html += '</div>';
+
+    if (effRightTab === 'detail') {
+      html += '<div class="panel-scroll" id="detailScroll">' + renderSelectedNodeDetail(d) + '</div>';
+    } else {
+      html += '<div class="stream-toolbar"><div class="stream-filters">';
+      var filters = [['all', '全部'], ['bash', 'Bash'], ['fact', 'Fact'], ['llm', 'LLM']];
+      for (var fi = 0; fi < filters.length; fi++) {
+        var fv = filters[fi];
+        html += '<button type="button" class="tab' + (state.streamFilter === fv[0] ? ' active' : '') + '" data-filter="' + fv[0] + '">' + fv[1] + '</button>';
+      }
+      html += '</div><label class="checkbox-line"><input type="checkbox" id="chkAutoScroll"' + (state.autoScroll ? ' checked' : '') + ' />自动滚底</label></div>';
+      html += '<div class="stream-list" id="streamList">' + renderStream(d) + '</div>';
+    }
     html += '</div>';
 
     html += '</section>';
 
-    var prevStreamEl = document.getElementById('streamList');
-    var prevScrollTop = prevStreamEl ? prevStreamEl.scrollTop : 0;
-
     container.innerHTML = html;
 
+    // Restore scroll positions
     var newStreamEl = document.getElementById('streamList');
     if (newStreamEl) {
       if (state.autoScroll && lp.isRunning) {
         newStreamEl.scrollTop = newStreamEl.scrollHeight;
       } else {
-        newStreamEl.scrollTop = prevScrollTop;
+        newStreamEl.scrollTop = prevStreamScroll;
       }
+    }
+    var newDetailEl = document.getElementById('detailScroll');
+    if (newDetailEl) newDetailEl.scrollTop = prevDetailScroll;
+    var newRoundsEl = document.getElementById('roundsScroll');
+    if (newRoundsEl) newRoundsEl.scrollTop = prevRoundsScroll;
+    var newDagEl = document.getElementById('dagCanvas');
+    if (newDagEl && state.dagZoom !== 'fit') {
+      newDagEl.scrollLeft = prevDagScrollL;
+      newDagEl.scrollTop = prevDagScrollT;
     }
 
     // Wire events
@@ -1585,10 +2332,46 @@ export function renderUiHtml(): string {
       });
     }
 
+    var delBtn = document.getElementById('btnDeleteRun');
+    if (delBtn) {
+      delBtn.addEventListener('click', function () {
+        deleteRun(d.runId);
+      });
+    }
+
     var tabBtns = container.querySelectorAll('[data-tab]');
     for (var ti = 0; ti < tabBtns.length; ti++) {
       tabBtns[ti].addEventListener('click', function () {
         state.activeTab = this.getAttribute('data-tab');
+        state.lastDetailSig = computeDetailSig(state.detail);
+        renderMain();
+      });
+    }
+
+    var rightTabBtns = container.querySelectorAll('[data-right-tab]');
+    for (var rti = 0; rti < rightTabBtns.length; rti++) {
+      rightTabBtns[rti].addEventListener('click', function () {
+        state.rightTab = this.getAttribute('data-right-tab');
+        state.lastDetailSig = computeDetailSig(state.detail);
+        renderMain();
+      });
+    }
+
+    var zoomBtns = container.querySelectorAll('[data-dag-zoom]');
+    for (var zi = 0; zi < zoomBtns.length; zi++) {
+      zoomBtns[zi].addEventListener('click', function () {
+        var action = this.getAttribute('data-dag-zoom');
+        if (action === 'fit') {
+          state.dagZoom = 'fit';
+        } else if (action === '1') {
+          state.dagZoom = 1;
+        } else if (action === 'in') {
+          var curIn = state.dagZoom === 'fit' ? 1 : Number(state.dagZoom || 1);
+          state.dagZoom = Math.min(2.5, Math.round((curIn + 0.25) * 100) / 100);
+        } else if (action === 'out') {
+          var curOut = state.dagZoom === 'fit' ? 1 : Number(state.dagZoom || 1);
+          state.dagZoom = Math.max(0.5, Math.round((curOut - 0.25) * 100) / 100);
+        }
         state.lastDetailSig = computeDetailSig(state.detail);
         renderMain();
       });
@@ -1610,10 +2393,32 @@ export function renderUiHtml(): string {
       });
     }
 
+    var dagSvgEl = document.getElementById('dagSvg');
+    if (dagSvgEl) {
+      dagSvgEl.addEventListener('click', function (ev) {
+        if (ev.target === dagSvgEl && state.selectedNodeId) {
+          state.selectedNodeId = null;
+          state.lastDetailSig = computeDetailSig(state.detail);
+          renderMain();
+        }
+      });
+    }
+
     var nodeEls = container.querySelectorAll('[data-node-id]');
     for (var ni = 0; ni < nodeEls.length; ni++) {
-      nodeEls[ni].addEventListener('click', function () {
+      nodeEls[ni].addEventListener('click', function (ev) {
+        ev.stopPropagation();
         state.selectedNodeId = this.getAttribute('data-node-id');
+        state.rightTab = 'detail';
+        state.lastDetailSig = computeDetailSig(state.detail);
+        renderMain();
+      });
+    }
+
+    var clearNodeBtn = document.getElementById('btnClearNode');
+    if (clearNodeBtn) {
+      clearNodeBtn.addEventListener('click', function () {
+        state.selectedNodeId = null;
         state.lastDetailSig = computeDetailSig(state.detail);
         renderMain();
       });
@@ -1623,6 +2428,7 @@ export function renderUiHtml(): string {
     for (var ji = 0; ji < jumpBtns.length; ji++) {
       jumpBtns[ji].addEventListener('click', function () {
         state.activeTab = 'dag';
+        state.rightTab = 'detail';
         state.selectedNodeId = this.getAttribute('data-jump-node');
         state.lastDetailSig = computeDetailSig(state.detail);
         renderMain();
@@ -1703,11 +2509,718 @@ export function renderUiHtml(): string {
     });
   }
 
+  function setMainView(view) {
+    state.mainView = view;
+    syncMainScrollMode();
+    document.getElementById('navRuns').classList.toggle('active', view === 'runs');
+    document.getElementById('navConfig').classList.toggle('active', view === 'config');
+    if (view === 'config') {
+      state.cfgMsg = null;
+      Promise.all([
+        fetchJson('/api/configs').then(function (data) {
+          state.configs = data;
+          if (!state.selectedModelFile && data.models && data.models.length > 0) {
+            state.selectedModelFile = data.models[0].file;
+          }
+          if (!state.selectedTaskFile && data.tasks && data.tasks.length > 0) {
+            state.selectedTaskFile = data.tasks[0].file;
+          }
+        }),
+        state.builtinCatalog.providers.length === 0
+          ? fetchJson('/api/configs/builtin-catalog').then(function (cat) { state.builtinCatalog = cat; }).catch(function () {})
+          : Promise.resolve()
+      ]).then(function () {
+        renderConfigCenter();
+      }).catch(function (err) {
+        state.cfgMsg = { kind: 'err', text: '读取配置失败: ' + err.message };
+        renderConfigCenter();
+      });
+    } else {
+      state.lastDetailSig = '';
+      renderMain();
+    }
+  }
+
+  function reloadConfigsOnly(after) {
+    return fetchJson('/api/configs').then(function (data) {
+      state.configs = data;
+      if (after) after(data);
+    });
+  }
+
+  function safeParseOptionalJson(text, label) {
+    var trimmed = String(text || '').trim();
+    if (!trimmed) return undefined;
+    try {
+      var parsed = JSON.parse(trimmed);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new Error('必须是 JSON 对象');
+      }
+      return parsed;
+    } catch (err) {
+      throw new Error(label + ' JSON 无效: ' + err.message);
+    }
+  }
+
+  function suggestLocalFilename(base) {
+    var cleaned = String(base || 'custom').replace(/\.example\.json$/i, '.local.json').replace(/\.json$/i, '');
+    if (!/\.local\.json$/i.test(cleaned)) cleaned = cleaned + '.local.json';
+    return cleaned.replace(/[^a-zA-Z0-9._-]+/g, '-');
+  }
+
+  function buildBuiltinProviderOptions() {
+    var providers = (state.builtinCatalog && state.builtinCatalog.providers) || [];
+    return providers.map(function (p) {
+      return '<option value="' + escHtml(p.id) + '">' + escHtml(p.name) + '</option>';
+    }).join('');
+  }
+
+  function buildBuiltinModelOptions(providerId) {
+    var providers = (state.builtinCatalog && state.builtinCatalog.providers) || [];
+    var found = providers.find(function (p) { return p.id === providerId; });
+    if (!found) return '';
+    return found.models.map(function (m) {
+      return '<option value="' + escHtml(m.id) + '">' + escHtml(m.name) + '</option>';
+    }).join('');
+  }
+
+  function renderModelsTab() {
+    var models = state.configs.models || [];
+    var entry = models.find(function (m) { return m.file === state.selectedModelFile; }) || null;
+    var isNew = state.selectedModelFile === '__new__';
+    var readonly = entry ? entry.readonly : false;
+    var raw = entry ? entry.raw : {
+      profileId: 'my-custom-model',
+      mode: 'custom',
+      provider: 'my-gateway',
+      modelId: '',
+      name: '',
+      api: 'openai-completions',
+      baseUrl: 'http://127.0.0.1:8000/v1',
+      apiKeyEnv: '',
+      contextWindow: 128000,
+      maxTokens: 4096,
+      reasoning: false,
+      temperature: 0.2
+    };
+    var fileValue = isNew ? 'my-model.local.json' : (entry ? (readonly ? suggestLocalFilename(entry.file) : entry.file) : 'my-model.local.json');
+    var mode = raw.mode || 'custom';
+    var keyBadge = '';
+    if (!raw.apiKeyEnv) {
+      keyBadge = '<span class="badge ok">免密钥端点</span>';
+    } else if (entry && entry.apiKeySet) {
+      keyBadge = '<span class="badge ok">已配置 · ' + escHtml(entry.maskedApiKey || '***') + '</span>';
+    } else {
+      keyBadge = '<span class="badge warn">未配置</span>';
+    }
+
+    var html = '<div class="cfg-layout">';
+    html += '<div class="panel"><div class="panel-head"><span class="panel-title">模型列表 (' + models.length + ')</span>';
+    html += '<button class="btn btn-primary" type="button" id="btnNewModel">+ 新建模型</button></div>';
+    html += '<div class="panel-body"><div class="cfg-list">';
+    if (!models.length) {
+      html += '<div class="muted" style="padding:14px 4px;text-align:center;">暂无模型配置</div>';
+    }
+    for (var i = 0; i < models.length; i++) {
+      var item = models[i];
+      html += '<button type="button" class="cfg-item' + (state.selectedModelFile === item.file ? ' active' : '') + '" data-select-model="' + escHtml(item.file) + '">';
+      html += '<div class="cfg-item-top"><span class="cfg-item-name" title="' + escHtml(item.file) + '">' + escHtml(item.file) + '</span>';
+      html += '<span class="badge ' + (item.readonly ? '' : 'ok') + '">' + (item.readonly ? '模板只读' : '本地') + '</span></div>';
+      html += '<div class="stream-note">' + escHtml(item.provider + ' / ' + item.modelId) + '</div>';
+      html += '<div class="stream-note">' + escHtml(item.mode) + ' · ' + (item.apiKeyEnv ? (item.apiKeySet ? 'Key 已就绪' : '缺 ' + item.apiKeyEnv) : '免密钥') + '</div>';
+      html += '</button>';
+    }
+    html += '</div></div></div>';
+
+    html += '<div class="panel"><div class="panel-head"><span class="panel-title">' + (isNew ? '新建模型配置' : (entry ? escHtml(entry.file) : '选择模型配置')) + '</span>';
+    if (readonly) html += '<span class="badge warn">示例模板只读，修改后请保存为 *.local.json</span>';
+    html += '</div><div class="panel-body"><form id="modelCfgForm" style="display:flex;flex-direction:column;gap:10px;">';
+
+    if (state.cfgMsg) {
+      html += '<div class="status-banner ' + escHtml(state.cfgMsg.kind) + '">' + escHtml(state.cfgMsg.text) + '</div>';
+    }
+    if (state.cfgTestResult) {
+      var tr = state.cfgTestResult;
+      if (tr.ok) {
+        html += '<div class="status-banner ok">连通性测试成功 (' + tr.latencyMs + 'ms) · 模型: ' + escHtml(tr.responseModel || raw.modelId) + ' · 回复: ' + escHtml(tr.preview || '') + '</div>';
+      } else {
+        html += '<div class="status-banner err">连通性测试失败 (' + (tr.latencyMs || 0) + 'ms): ' + escHtml(tr.error || '未知错误') + '</div>';
+      }
+    }
+
+    html += '<div class="form-grid">';
+    html += '<div class="field"><label for="mFile">配置文件名（须以 .local.json 结尾）</label><input id="mFile" type="text" value="' + escHtml(fileValue) + '" required /></div>';
+    html += '<div class="field"><label for="mProfileId">profileId</label><input id="mProfileId" type="text" value="' + escHtml(raw.profileId || '') + '" required /></div>';
+    html += '<div class="field"><label for="mMode">模式（mode）</label><select id="mMode">';
+    html += '<option value="custom"' + (mode === 'custom' ? ' selected' : '') + '>custom（自定义 OpenAI/Anthropic 兼容端点）</option>';
+    html += '<option value="builtin"' + (mode === 'builtin' ? ' selected' : '') + '>builtin（内置 Provider 目录）</option>';
+    html += '</select></div>';
+    html += '<div class="field"><label for="mApi">协议（api，custom 必填）</label><select id="mApi">';
+    var apis = ['openai-completions', 'openai-responses', 'anthropic-messages', 'google-generative-ai', 'mistral-conversations', 'azure-openai-responses', 'bedrock-converse-stream'];
+    for (var ai = 0; ai < apis.length; ai++) {
+      html += '<option value="' + apis[ai] + '"' + ((raw.api || 'openai-completions') === apis[ai] ? ' selected' : '') + '>' + apis[ai] + '</option>';
+    }
+    html += '</select></div>';
+    html += '<div class="field"><label for="mProvider">provider</label><input id="mProvider" type="text" list="builtinProvidersList" value="' + escHtml(raw.provider || '') + '" required /><datalist id="builtinProvidersList">' + buildBuiltinProviderOptions() + '</datalist></div>';
+    html += '<div class="field"><label for="mModelId">modelId</label><input id="mModelId" type="text" list="builtinModelsList" value="' + escHtml(raw.modelId || '') + '" required /><datalist id="builtinModelsList">' + buildBuiltinModelOptions(raw.provider || '') + '</datalist></div>';
+    html += '<div class="field"><label for="mName">显示名称（name，可选）</label><input id="mName" type="text" value="' + escHtml(raw.name || '') + '" /></div>';
+    html += '<div class="field"><label for="mBaseUrl">baseUrl' + (mode === 'custom' ? '（必填）' : '（可选覆盖）') + '</label><input id="mBaseUrl" type="text" value="' + escHtml(raw.baseUrl || '') + '" placeholder="https://api.example.com/v1" /></div>';
+    html += '<div class="field"><label for="mCtxWin">contextWindow（custom 必填）</label><input id="mCtxWin" type="number" min="1" step="1" value="' + escHtml(raw.contextWindow != null ? raw.contextWindow : 128000) + '" /></div>';
+    html += '<div class="field"><label for="mMaxTokens">maxTokens</label><input id="mMaxTokens" type="number" min="1" step="1" value="' + escHtml(raw.maxTokens != null ? raw.maxTokens : 4096) + '" /></div>';
+    html += '<div class="field"><label for="mThinking">thinkingLevel（可选）</label><select id="mThinking">';
+    var tLevels = ['', 'off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
+    for (var tli = 0; tli < tLevels.length; tli++) {
+      var lv = tLevels[tli];
+      html += '<option value="' + lv + '"' + ((raw.thinkingLevel || '') === lv ? ' selected' : '') + '>' + (lv || '默认（不指定）') + '</option>';
+    }
+    html += '</select></div>';
+    html += '<div class="field"><label for="mTemp">temperature（可选）</label><input id="mTemp" type="number" step="0.05" min="0" max="2" value="' + escHtml(raw.temperature != null ? raw.temperature : '') + '" placeholder="例如 0.2" /></div>';
+    html += '<div class="field"><label for="mTimeout">timeoutMs（可选）</label><input id="mTimeout" type="number" min="1000" step="1000" value="' + escHtml(raw.timeoutMs != null ? raw.timeoutMs : '') + '" placeholder="例如 120000" /></div>';
+    html += '<div class="field" style="justify-content:center;padding-top:16px;"><label class="checkbox-line"><input id="mReasoning" type="checkbox"' + (raw.reasoning ? ' checked' : '') + ' /> 启用 reasoning（custom）</label></div>';
+    html += '</div>';
+
+    html += '<div class="cfg-section-title">API Key 凭据（安全隔离至 .env.local，绝不写入 JSON）</div>';
+    html += '<div class="form-grid">';
+    html += '<div class="field"><label for="mApiKeyEnv">环境变量名（apiKeyEnv，留空表示免密钥） ' + keyBadge + '</label><input id="mApiKeyEnv" type="text" value="' + escHtml(raw.apiKeyEnv || '') + '" placeholder="例如 DEEPSEEK_API_KEY" /></div>';
+    html += '<div class="field"><label for="mApiKeyVal">设置 / 更新 API Key（留空保持不变）</label><input id="mApiKeyVal" type="password" autocomplete="new-password" placeholder="粘贴新 Key，保存后立即写入 .env.local 并生效" /></div>';
+    html += '</div>';
+
+    html += '<details class="cfg-adv"><summary>高级 JSON 字段（headers / compat / cost，可选）</summary>';
+    html += '<div class="form-grid" style="margin-top:8px;">';
+    html += '<div class="field full"><label for="mHeaders">headers（JSON 对象）</label><textarea id="mHeaders" placeholder=\'{"X-Custom":"value"}\'>' + escHtml(raw.headers ? JSON.stringify(raw.headers, null, 2) : '') + '</textarea></div>';
+    html += '<div class="field"><label for="mCompat">compat（JSON 对象）</label><textarea id="mCompat">' + escHtml(raw.compat ? JSON.stringify(raw.compat, null, 2) : '') + '</textarea></div>';
+    html += '<div class="field"><label for="mCost">cost（JSON 对象）</label><textarea id="mCost">' + escHtml(raw.cost ? JSON.stringify(raw.cost, null, 2) : '') + '</textarea></div>';
+    html += '</div></details>';
+
+    html += '<div class="cfg-actions">';
+    html += '<div class="cfg-actions-group">';
+    html += '<button class="btn" type="button" id="btnTestModel"' + (state.cfgTesting ? ' disabled' : '') + '>' + (state.cfgTesting ? '测试中...' : '测试连通性') + '</button>';
+    if (entry && !readonly) {
+      html += '<button class="btn btn-danger" type="button" id="btnDeleteModel">删除</button>';
+    }
+    html += '</div>';
+    html += '<div class="cfg-actions-group">';
+    html += '<button class="btn btn-primary" type="submit">' + (readonly ? '另存为 .local.json 并生效' : '保存并生效') + '</button>';
+    html += '</div></div>';
+
+    html += '</form></div></div></div>';
+    return html;
+  }
+
+  function readModelFormPayload() {
+    var file = document.getElementById('mFile').value.trim();
+    var mode = document.getElementById('mMode').value;
+    var profile = {
+      profileId: document.getElementById('mProfileId').value.trim(),
+      mode: mode,
+      provider: document.getElementById('mProvider').value.trim(),
+      modelId: document.getElementById('mModelId').value.trim()
+    };
+    var nameVal = document.getElementById('mName').value.trim();
+    if (nameVal && mode === 'custom') profile.name = nameVal;
+    var baseUrl = document.getElementById('mBaseUrl').value.trim();
+    if (baseUrl) profile.baseUrl = baseUrl;
+    var apiKeyEnv = document.getElementById('mApiKeyEnv').value.trim();
+    if (apiKeyEnv) profile.apiKeyEnv = apiKeyEnv;
+    var thinking = document.getElementById('mThinking').value;
+    if (thinking) profile.thinkingLevel = thinking;
+    var tempRaw = document.getElementById('mTemp').value.trim();
+    if (tempRaw !== '') profile.temperature = Number(tempRaw);
+    var timeoutRaw = document.getElementById('mTimeout').value.trim();
+    if (timeoutRaw !== '') profile.timeoutMs = Number(timeoutRaw);
+    var maxTokRaw = document.getElementById('mMaxTokens').value.trim();
+    if (maxTokRaw !== '') profile.maxTokens = Number(maxTokRaw);
+
+    if (mode === 'custom') {
+      profile.api = document.getElementById('mApi').value;
+      profile.contextWindow = Number(document.getElementById('mCtxWin').value || 0);
+      profile.maxTokens = Number(document.getElementById('mMaxTokens').value || 0);
+      profile.reasoning = document.getElementById('mReasoning').checked;
+      var costObj = safeParseOptionalJson(document.getElementById('mCost').value, 'cost');
+      if (costObj) profile.cost = costObj;
+    }
+    var headersObj = safeParseOptionalJson(document.getElementById('mHeaders').value, 'headers');
+    if (headersObj) profile.headers = headersObj;
+    var compatObj = safeParseOptionalJson(document.getElementById('mCompat').value, 'compat');
+    if (compatObj) profile.compat = compatObj;
+
+    var apiKeyValue = document.getElementById('mApiKeyVal').value.trim();
+    return { file: file, profile: profile, apiKeyValue: apiKeyValue };
+  }
+
+  function renderTasksTab() {
+    var tasks = state.configs.tasks || [];
+    var entry = tasks.find(function (t) { return t.file === state.selectedTaskFile; }) || null;
+    var isNew = state.selectedTaskFile === '__new__';
+    var readonly = entry ? entry.readonly : false;
+    var raw = entry ? entry.raw : {
+      taskId: 'new-task-001',
+      objective: 'Verify target endpoint behavior.',
+      target: { name: 'target-service', endpoints: ['http://host.docker.internal:8080'], notes: '' },
+      sandbox: {
+        containerMode: 'ephemeral',
+        image: 'drink-kali-slim:latest',
+        network: 'bridge',
+        addHostGateway: true,
+        commandTimeoutSec: 90,
+        memoryMb: 2048,
+        cpus: 2,
+        pidsLimit: 256,
+        keepContainer: false,
+        truncation: { enabled: true, maxLines: 120, headLines: 50, tailLines: 50, maxBytes: 24576 }
+      },
+      budget: { maxWallTimeSec: 900, stepBashBudget: 15 }
+    };
+    var sb = raw.sandbox || {};
+    var tr = sb.truncation || {};
+    var bg = raw.budget || {};
+    var tgt = raw.target || {};
+    var fileValue = isNew ? 'my-task.local.json' : (entry ? (readonly ? suggestLocalFilename(entry.file) : entry.file) : 'my-task.local.json');
+
+    var html = '<div class="cfg-layout">';
+    html += '<div class="panel"><div class="panel-head"><span class="panel-title">任务列表 (' + tasks.length + ')</span>';
+    html += '<button class="btn btn-primary" type="button" id="btnNewTask">+ 新建任务</button></div>';
+    html += '<div class="panel-body"><div class="cfg-list">';
+    if (!tasks.length) {
+      html += '<div class="muted" style="padding:14px 4px;text-align:center;">暂无任务配置</div>';
+    }
+    for (var i = 0; i < tasks.length; i++) {
+      var item = tasks[i];
+      html += '<button type="button" class="cfg-item' + (state.selectedTaskFile === item.file ? ' active' : '') + '" data-select-task="' + escHtml(item.file) + '">';
+      html += '<div class="cfg-item-top"><span class="cfg-item-name" title="' + escHtml(item.file) + '">' + escHtml(item.file) + '</span>';
+      html += '<span class="badge ' + (item.readonly ? '' : 'ok') + '">' + (item.readonly ? '模板只读' : '本地') + '</span></div>';
+      html += '<div class="stream-note">' + escHtml(item.taskId) + '</div>';
+      html += '<div class="stream-note">' + escHtml((item.target && item.target.endpoints ? item.target.endpoints[0] : '') || '') + '</div>';
+      html += '</button>';
+    }
+    html += '</div></div></div>';
+
+    html += '<div class="panel"><div class="panel-head"><span class="panel-title">' + (isNew ? '新建任务配置' : (entry ? escHtml(entry.file) : '选择任务配置')) + '</span>';
+    html += '<div class="tabs">';
+    html += '<button type="button" class="tab' + (state.taskEditorMode === 'form' ? ' active' : '') + '" data-task-mode="form">表单模式</button>';
+    html += '<button type="button" class="tab' + (state.taskEditorMode === 'json' ? ' active' : '') + '" data-task-mode="json">JSON 模式</button>';
+    html += '</div></div><div class="panel-body"><form id="taskCfgForm" style="display:flex;flex-direction:column;gap:10px;">';
+
+    if (readonly) {
+      html += '<div class="status-banner info">当前为仓库示例模板（只读）。编辑后点击保存会另存为 *.local.json（已 gitignore）。</div>';
+    }
+    if (state.cfgMsg) {
+      html += '<div class="status-banner ' + escHtml(state.cfgMsg.kind) + '">' + escHtml(state.cfgMsg.text) + '</div>';
+    }
+
+    html += '<div class="field"><label for="tFile">配置文件名（须以 .local.json 结尾）</label><input id="tFile" type="text" value="' + escHtml(fileValue) + '" required /></div>';
+
+    if (state.taskEditorMode === 'json') {
+      html += '<div class="field"><label for="tRawJson">完整 TaskConfig JSON</label><textarea id="tRawJson" style="min-height:360px;">' + escHtml(JSON.stringify(raw, null, 2)) + '</textarea></div>';
+    } else {
+      html += '<div class="cfg-section-title">基础目标</div>';
+      html += '<div class="form-grid">';
+      html += '<div class="field"><label for="tTaskId">taskId</label><input id="tTaskId" type="text" value="' + escHtml(raw.taskId || '') + '" required /></div>';
+      html += '<div class="field"><label for="tTargetName">target.name</label><input id="tTargetName" type="text" value="' + escHtml(tgt.name || '') + '" required /></div>';
+      html += '<div class="field full"><label for="tEndpoints">target.endpoints（每行或逗号分隔）</label><textarea id="tEndpoints" required>' + escHtml((tgt.endpoints || []).join('\n')) + '</textarea></div>';
+      html += '<div class="field full"><label for="tObjective">objective</label><textarea id="tObjective" required>' + escHtml(raw.objective || '') + '</textarea></div>';
+      html += '<div class="field full"><label for="tNotes">target.notes（可选）</label><input id="tNotes" type="text" value="' + escHtml(tgt.notes || '') + '" /></div>';
+      html += '<div class="field full"><label for="tTags">tags（可选，逗号分隔）</label><input id="tTags" type="text" value="' + escHtml((raw.tags || []).join(', ')) + '" /></div>';
+      html += '</div>';
+
+      html += '<div class="cfg-section-title">预算控制</div>';
+      html += '<div class="form-grid">';
+      html += '<div class="field"><label for="tMaxWall">maxWallTimeSec（秒，默认 900）</label><input id="tMaxWall" type="number" min="1" value="' + escHtml(bg.maxWallTimeSec != null ? bg.maxWallTimeSec : 900) + '" /></div>';
+      html += '<div class="field"><label for="tStepBash">stepBashBudget（V1 每步预算，默认 15）</label><input id="tStepBash" type="number" min="1" value="' + escHtml(bg.stepBashBudget != null ? bg.stepBashBudget : 15) + '" /></div>';
+      html += '<div class="field"><label for="tMaxBash">maxTotalBashCalls（留空不限）</label><input id="tMaxBash" type="number" min="1" value="' + escHtml(bg.maxTotalBashCalls != null ? bg.maxTotalBashCalls : '') + '" placeholder="留空不限" /></div>';
+      html += '<div class="field"><label for="tMaxRounds">maxOuterRounds（留空不限）</label><input id="tMaxRounds" type="number" min="1" value="' + escHtml(bg.maxOuterRounds != null ? bg.maxOuterRounds : '') + '" placeholder="留空不限" /></div>';
+      html += '<div class="field"><label for="tMaxTokens">maxTotalTokens（留空不限）</label><input id="tMaxTokens" type="number" min="1" value="' + escHtml(bg.maxTotalTokens != null ? bg.maxTotalTokens : '') + '" placeholder="留空不限" /></div>';
+      html += '</div>';
+
+      html += '<div class="cfg-section-title">Docker 沙箱与输出截断</div>';
+      html += '<div class="form-grid">';
+      html += '<div class="field"><label for="tImage">sandbox.image</label><input id="tImage" type="text" value="' + escHtml(sb.image || 'drink-kali-slim:latest') + '" /></div>';
+      html += '<div class="field"><label for="tContainerMode">containerMode</label><select id="tContainerMode">';
+      html += '<option value="ephemeral"' + ((sb.containerMode || 'ephemeral') === 'ephemeral' ? ' selected' : '') + '>ephemeral（每次新建）</option>';
+      html += '<option value="attach"' + (sb.containerMode === 'attach' ? ' selected' : '') + '>attach（复用已有容器）</option>';
+      html += '</select></div>';
+      html += '<div class="field"><label for="tAttach">attachContainer（仅 attach 模式）</label><input id="tAttach" type="text" value="' + escHtml(sb.attachContainer || '') + '" /></div>';
+      html += '<div class="field"><label for="tNetwork">network</label><input id="tNetwork" type="text" value="' + escHtml(sb.network || 'bridge') + '" /></div>';
+      html += '<div class="field"><label for="tCmdTimeout">commandTimeoutSec</label><input id="tCmdTimeout" type="number" min="1" value="' + escHtml(sb.commandTimeoutSec != null ? sb.commandTimeoutSec : 90) + '" /></div>';
+      html += '<div class="field"><label for="tMem">memoryMb</label><input id="tMem" type="number" min="64" value="' + escHtml(sb.memoryMb != null ? sb.memoryMb : 2048) + '" /></div>';
+      html += '<div class="field"><label for="tCpus">cpus</label><input id="tCpus" type="number" min="0.1" step="0.5" value="' + escHtml(sb.cpus != null ? sb.cpus : 2) + '" /></div>';
+      html += '<div class="field"><label for="tPids">pidsLimit</label><input id="tPids" type="number" min="16" value="' + escHtml(sb.pidsLimit != null ? sb.pidsLimit : 256) + '" /></div>';
+      html += '<div class="field"><label for="tMaxLines">截断阈值 maxLines</label><input id="tMaxLines" type="number" min="10" value="' + escHtml(tr.maxLines != null ? tr.maxLines : 120) + '" /></div>';
+      html += '<div class="field"><label for="tMaxBytes">截断阈值 maxBytes</label><input id="tMaxBytes" type="number" min="512" value="' + escHtml(tr.maxBytes != null ? tr.maxBytes : 24576) + '" /></div>';
+      html += '<div class="field full"><div style="display:flex;gap:16px;flex-wrap:wrap;">';
+      html += '<label class="checkbox-line"><input id="tHostGw" type="checkbox"' + (sb.addHostGateway !== false ? ' checked' : '') + ' /> addHostGateway</label>';
+      html += '<label class="checkbox-line"><input id="tKeep" type="checkbox"' + (sb.keepContainer ? ' checked' : '') + ' /> keepContainer</label>';
+      html += '<label class="checkbox-line"><input id="tTruncEnabled" type="checkbox"' + (tr.enabled !== false ? ' checked' : '') + ' /> 启用长输出截断</label>';
+      html += '</div></div></div>';
+    }
+
+    html += '<div class="cfg-actions">';
+    html += '<div class="cfg-actions-group">';
+    if (entry && !readonly) {
+      html += '<button class="btn btn-danger" type="button" id="btnDeleteTask">删除</button>';
+    }
+    html += '</div><div class="cfg-actions-group">';
+    html += '<button class="btn btn-primary" type="submit">' + (readonly ? '另存为 .local.json 并生效' : '保存并生效') + '</button>';
+    html += '</div></div>';
+    html += '</form></div></div></div>';
+    return html;
+  }
+
+  function readTaskFormPayload() {
+    var file = document.getElementById('tFile').value.trim();
+    if (state.taskEditorMode === 'json') {
+      var parsed = safeParseOptionalJson(document.getElementById('tRawJson').value, 'TaskConfig');
+      if (!parsed) throw new Error('JSON 不能为空');
+      return { file: file, task: parsed };
+    }
+    var eps = document.getElementById('tEndpoints').value.split(/[\r\n,]+/).map(function (s) { return s.trim(); }).filter(Boolean);
+    var notes = document.getElementById('tNotes').value.trim();
+    var tags = document.getElementById('tTags').value.split(',').map(function (s) { return s.trim(); }).filter(Boolean);
+    var budget = {
+      maxWallTimeSec: Number(document.getElementById('tMaxWall').value || 900),
+      stepBashBudget: Number(document.getElementById('tStepBash').value || 15)
+    };
+    var maxBash = document.getElementById('tMaxBash').value.trim();
+    if (maxBash) budget.maxTotalBashCalls = Number(maxBash);
+    var maxRounds = document.getElementById('tMaxRounds').value.trim();
+    if (maxRounds) budget.maxOuterRounds = Number(maxRounds);
+    var maxTokens = document.getElementById('tMaxTokens').value.trim();
+    if (maxTokens) budget.maxTotalTokens = Number(maxTokens);
+
+    var sandbox = {
+      containerMode: document.getElementById('tContainerMode').value,
+      image: document.getElementById('tImage').value.trim(),
+      network: document.getElementById('tNetwork').value.trim() || 'bridge',
+      addHostGateway: document.getElementById('tHostGw').checked,
+      commandTimeoutSec: Number(document.getElementById('tCmdTimeout').value || 90),
+      memoryMb: Number(document.getElementById('tMem').value || 2048),
+      cpus: Number(document.getElementById('tCpus').value || 2),
+      pidsLimit: Number(document.getElementById('tPids').value || 256),
+      keepContainer: document.getElementById('tKeep').checked,
+      truncation: {
+        enabled: document.getElementById('tTruncEnabled').checked,
+        maxLines: Number(document.getElementById('tMaxLines').value || 120),
+        headLines: 50,
+        tailLines: 50,
+        maxBytes: Number(document.getElementById('tMaxBytes').value || 24576)
+      }
+    };
+    var attach = document.getElementById('tAttach').value.trim();
+    if (attach) sandbox.attachContainer = attach;
+
+    var task = {
+      taskId: document.getElementById('tTaskId').value.trim(),
+      objective: document.getElementById('tObjective').value.trim(),
+      target: {
+        name: document.getElementById('tTargetName').value.trim(),
+        endpoints: eps
+      },
+      sandbox: sandbox,
+      budget: budget
+    };
+    if (notes) task.target.notes = notes;
+    if (tags.length > 0) task.tags = tags;
+    return { file: file, task: task };
+  }
+
+  function renderSecretsTab() {
+    var secrets = state.configs.secrets || [];
+    var html = '<div class="panel"><div class="panel-head"><span class="panel-title">密钥环境变量（实时同步至进程与 .env.local）</span>';
+    html += '<span class="stream-note">' + escHtml(state.configs.envFile || '.env.local') + '</span></div>';
+    html += '<div class="panel-body" style="display:flex;flex-direction:column;gap:12px;">';
+    if (state.cfgMsg) {
+      html += '<div class="status-banner ' + escHtml(state.cfgMsg.kind) + '">' + escHtml(state.cfgMsg.text) + '</div>';
+    }
+    html += '<table class="secret-table"><thead><tr><th>环境变量名</th><th>状态 / 脱敏值</th><th>来源</th><th>更新值</th><th>操作</th></tr></thead><tbody>';
+    if (!secrets.length) {
+      html += '<tr><td colspan="5" class="muted">当前模型配置未引用任何环境变量密钥</td></tr>';
+    }
+    for (var i = 0; i < secrets.length; i++) {
+      var s = secrets[i];
+      var srcText = s.source === 'env_local' ? '.env.local' : (s.source === 'process_env' ? '系统环境变量' : '未设置');
+      html += '<tr>';
+      html += '<td style="font-family:var(--mono);font-weight:600;">' + escHtml(s.envVar) + '</td>';
+      html += '<td>' + (s.isSet ? ('<span class="badge ok">' + escHtml(s.maskedPreview || '***') + '</span>') : '<span class="badge warn">未设置</span>') + '</td>';
+      html += '<td class="stream-note">' + escHtml(srcText) + '</td>';
+      html += '<td><input class="secret-input" type="password" autocomplete="new-password" data-secret-input="' + escHtml(s.envVar) + '" placeholder="输入新值覆盖" /></td>';
+      html += '<td><div style="display:flex;gap:6px;"><button type="button" class="btn btn-primary" data-save-secret="' + escHtml(s.envVar) + '">保存</button>';
+      if (s.inEnvLocal || s.isSet) {
+        html += '<button type="button" class="btn btn-danger" data-clear-secret="' + escHtml(s.envVar) + '">清除</button>';
+      }
+      html += '</div></td></tr>';
+    }
+    html += '<tr>';
+    html += '<td><input class="secret-input" type="text" id="newSecretName" placeholder="NEW_API_KEY" /></td>';
+    html += '<td colspan="2" class="stream-note">添加新环境变量</td>';
+    html += '<td><input class="secret-input" type="password" autocomplete="new-password" id="newSecretVal" placeholder="粘贴密钥值" /></td>';
+    html += '<td><button type="button" class="btn btn-primary" id="btnAddSecret">添加</button></td>';
+    html += '</tr>';
+    html += '</tbody></table></div></div>';
+    return html;
+  }
+
+  function renderConfigCenter() {
+    syncMainScrollMode();
+    var container = document.getElementById('mainScroll');
+    var html = '<div class="cfg-shell">';
+    html += '<div class="cfg-head"><div><h1>配置中心</h1><div class="header-sub">所有改动写入 gitignored 的 *.local.json / .env.local，保存后立即对新运行生效，无需重启。</div></div>';
+    html += '<div class="tabs">';
+    html += '<button type="button" class="tab' + (state.cfgTab === 'models' ? ' active' : '') + '" data-cfg-tab="models">后端模型</button>';
+    html += '<button type="button" class="tab' + (state.cfgTab === 'tasks' ? ' active' : '') + '" data-cfg-tab="tasks">任务与沙箱</button>';
+    html += '<button type="button" class="tab' + (state.cfgTab === 'secrets' ? ' active' : '') + '" data-cfg-tab="secrets">密钥环境变量</button>';
+    html += '</div></div>';
+
+    if (state.cfgTab === 'models') html += renderModelsTab();
+    else if (state.cfgTab === 'tasks') html += renderTasksTab();
+    else html += renderSecretsTab();
+
+    html += '</div>';
+    container.innerHTML = html;
+
+    var tabBtns = container.querySelectorAll('[data-cfg-tab]');
+    for (var i = 0; i < tabBtns.length; i++) {
+      tabBtns[i].addEventListener('click', function () {
+        state.cfgTab = this.getAttribute('data-cfg-tab');
+        state.cfgMsg = null;
+        state.cfgTestResult = null;
+        renderConfigCenter();
+      });
+    }
+
+    // Model tab bindings
+    var btnNewModel = document.getElementById('btnNewModel');
+    if (btnNewModel) btnNewModel.addEventListener('click', function () {
+      state.selectedModelFile = '__new__';
+      state.cfgMsg = null;
+      state.cfgTestResult = null;
+      renderConfigCenter();
+    });
+    var selModels = container.querySelectorAll('[data-select-model]');
+    for (var mi = 0; mi < selModels.length; mi++) {
+      selModels[mi].addEventListener('click', function () {
+        state.selectedModelFile = this.getAttribute('data-select-model');
+        state.cfgMsg = null;
+        state.cfgTestResult = null;
+        renderConfigCenter();
+      });
+    }
+    var mProviderEl = document.getElementById('mProvider');
+    if (mProviderEl) {
+      mProviderEl.addEventListener('input', function () {
+        var dl = document.getElementById('builtinModelsList');
+        if (dl) dl.innerHTML = buildBuiltinModelOptions(this.value.trim());
+      });
+    }
+    var btnTestModel = document.getElementById('btnTestModel');
+    if (btnTestModel) {
+      btnTestModel.addEventListener('click', function () {
+        try {
+          var p = readModelFormPayload();
+          state.cfgTesting = true;
+          state.cfgMsg = null;
+          state.cfgTestResult = null;
+          btnTestModel.disabled = true;
+          btnTestModel.textContent = '测试中...';
+          fetchJson('/api/configs/models/test', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ profile: p.profile, inlineApiKey: p.apiKeyValue || undefined })
+          }).then(function (res) {
+            state.cfgTestResult = res;
+          }).catch(function (err) {
+            state.cfgTestResult = { ok: false, latencyMs: 0, error: err.message };
+          }).finally(function () {
+            state.cfgTesting = false;
+            renderConfigCenter();
+          });
+        } catch (err) {
+          state.cfgMsg = { kind: 'err', text: err.message };
+          renderConfigCenter();
+        }
+      });
+    }
+    var btnDeleteModel = document.getElementById('btnDeleteModel');
+    if (btnDeleteModel) {
+      btnDeleteModel.addEventListener('click', function () {
+        if (!state.selectedModelFile || state.selectedModelFile === '__new__') return;
+        if (!confirm('确认删除模型配置 ' + state.selectedModelFile + '？')) return;
+        fetchJson('/api/configs/models/' + encodeURIComponent(state.selectedModelFile), { method: 'DELETE' })
+          .then(function () {
+            return reloadConfigsOnly(function (data) {
+              state.selectedModelFile = data.models[0] ? data.models[0].file : null;
+              state.cfgMsg = { kind: 'ok', text: '已删除并实时生效。' };
+            });
+          })
+          .catch(function (err) { state.cfgMsg = { kind: 'err', text: err.message }; })
+          .finally(renderConfigCenter);
+      });
+    }
+    var modelForm = document.getElementById('modelCfgForm');
+    if (modelForm) {
+      modelForm.addEventListener('submit', function (ev) {
+        ev.preventDefault();
+        try {
+          var p = readModelFormPayload();
+          fetchJson('/api/configs/models/' + encodeURIComponent(p.file), {
+            method: 'PUT',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ profile: p.profile, apiKeyValue: p.apiKeyValue || undefined })
+          }).then(function (res) {
+            return reloadConfigsOnly(function () {
+              state.selectedModelFile = res.file;
+              state.cfgMsg = { kind: 'ok', text: '已保存 ' + res.file + (res.apiKeyUpdated ? ' 并同步更新 .env.local 密钥，立即生效。' : '，立即生效。') };
+            });
+          }).catch(function (err) {
+            state.cfgMsg = { kind: 'err', text: err.message };
+          }).finally(renderConfigCenter);
+        } catch (err) {
+          state.cfgMsg = { kind: 'err', text: err.message };
+          renderConfigCenter();
+        }
+      });
+    }
+
+    // Task tab bindings
+    var btnNewTask = document.getElementById('btnNewTask');
+    if (btnNewTask) btnNewTask.addEventListener('click', function () {
+      state.selectedTaskFile = '__new__';
+      state.cfgMsg = null;
+      renderConfigCenter();
+    });
+    var selTasks = container.querySelectorAll('[data-select-task]');
+    for (var ti = 0; ti < selTasks.length; ti++) {
+      selTasks[ti].addEventListener('click', function () {
+        state.selectedTaskFile = this.getAttribute('data-select-task');
+        state.cfgMsg = null;
+        renderConfigCenter();
+      });
+    }
+    var modeBtns = container.querySelectorAll('[data-task-mode]');
+    for (var tmi = 0; tmi < modeBtns.length; tmi++) {
+      modeBtns[tmi].addEventListener('click', function () {
+        state.taskEditorMode = this.getAttribute('data-task-mode');
+        renderConfigCenter();
+      });
+    }
+    var btnDeleteTask = document.getElementById('btnDeleteTask');
+    if (btnDeleteTask) {
+      btnDeleteTask.addEventListener('click', function () {
+        if (!state.selectedTaskFile || state.selectedTaskFile === '__new__') return;
+        if (!confirm('确认删除任务配置 ' + state.selectedTaskFile + '？')) return;
+        fetchJson('/api/configs/tasks/' + encodeURIComponent(state.selectedTaskFile), { method: 'DELETE' })
+          .then(function () {
+            return reloadConfigsOnly(function (data) {
+              state.selectedTaskFile = data.tasks[0] ? data.tasks[0].file : null;
+              state.cfgMsg = { kind: 'ok', text: '已删除并实时生效。' };
+            });
+          })
+          .catch(function (err) { state.cfgMsg = { kind: 'err', text: err.message }; })
+          .finally(renderConfigCenter);
+      });
+    }
+    var taskForm = document.getElementById('taskCfgForm');
+    if (taskForm) {
+      taskForm.addEventListener('submit', function (ev) {
+        ev.preventDefault();
+        try {
+          var p = readTaskFormPayload();
+          fetchJson('/api/configs/tasks/' + encodeURIComponent(p.file), {
+            method: 'PUT',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ task: p.task })
+          }).then(function (res) {
+            return reloadConfigsOnly(function () {
+              state.selectedTaskFile = res.file;
+              state.cfgMsg = { kind: 'ok', text: '已保存 ' + res.file + '，立即生效。' };
+            });
+          }).catch(function (err) {
+            state.cfgMsg = { kind: 'err', text: err.message };
+          }).finally(renderConfigCenter);
+        } catch (err) {
+          state.cfgMsg = { kind: 'err', text: err.message };
+          renderConfigCenter();
+        }
+      });
+    }
+
+    // Secrets tab bindings
+    var saveSecBtns = container.querySelectorAll('[data-save-secret]');
+    for (var si = 0; si < saveSecBtns.length; si++) {
+      saveSecBtns[si].addEventListener('click', function () {
+        var name = this.getAttribute('data-save-secret');
+        var inp = container.querySelector('[data-secret-input="' + name + '"]');
+        var val = inp ? inp.value.trim() : '';
+        if (!val) {
+          state.cfgMsg = { kind: 'err', text: '请输入 ' + name + ' 的新值。' };
+          renderConfigCenter();
+          return;
+        }
+        fetchJson('/api/secrets', {
+          method: 'PUT',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ envVar: name, value: val })
+        }).then(function () {
+          return reloadConfigsOnly(function () {
+            state.cfgMsg = { kind: 'ok', text: '已更新 ' + name + ' 并实时生效。' };
+          });
+        }).catch(function (err) {
+          state.cfgMsg = { kind: 'err', text: err.message };
+        }).finally(renderConfigCenter);
+      });
+    }
+    var clearSecBtns = container.querySelectorAll('[data-clear-secret]');
+    for (var ci = 0; ci < clearSecBtns.length; ci++) {
+      clearSecBtns[ci].addEventListener('click', function () {
+        var name = this.getAttribute('data-clear-secret');
+        if (!confirm('确认清除环境变量 ' + name + '？')) return;
+        fetchJson('/api/secrets', {
+          method: 'PUT',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ envVar: name, value: null })
+        }).then(function () {
+          return reloadConfigsOnly(function () {
+            state.cfgMsg = { kind: 'ok', text: '已清除 ' + name + '。' };
+          });
+        }).catch(function (err) {
+          state.cfgMsg = { kind: 'err', text: err.message };
+        }).finally(renderConfigCenter);
+      });
+    }
+    var btnAddSecret = document.getElementById('btnAddSecret');
+    if (btnAddSecret) {
+      btnAddSecret.addEventListener('click', function () {
+        var name = document.getElementById('newSecretName').value.trim();
+        var val = document.getElementById('newSecretVal').value.trim();
+        if (!name || !val) {
+          state.cfgMsg = { kind: 'err', text: '变量名与值均不能为空。' };
+          renderConfigCenter();
+          return;
+        }
+        fetchJson('/api/secrets', {
+          method: 'PUT',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ envVar: name, value: val })
+        }).then(function () {
+          return reloadConfigsOnly(function () {
+            state.cfgMsg = { kind: 'ok', text: '已添加 ' + name + ' 并实时生效。' };
+          });
+        }).catch(function (err) {
+          state.cfgMsg = { kind: 'err', text: err.message };
+        }).finally(renderConfigCenter);
+      });
+    }
+  }
+
   function selectRun(runId) {
     if (!runId) return;
     state.selectedRunId = runId;
     state.selectedNodeId = null;
+    state.rightTab = null;
+    state.dagZoom = 'fit';
     state.lastDetailSig = '';
+    state.mainView = 'runs';
+    document.getElementById('navRuns').classList.add('active');
+    document.getElementById('navConfig').classList.remove('active');
     renderRunList();
     refreshDetail();
   }
@@ -1715,7 +3228,17 @@ export function renderUiHtml(): string {
   function refreshRuns() {
     return fetchJson('/api/runs').then(function (data) {
       state.runs = data.runs || [];
-      if (!state.selectedRunId && state.runs.length > 0) {
+      var selectedMissing = state.selectedRunId && !state.runs.some(function (r) { return r.runId === state.selectedRunId; });
+      if (selectedMissing) {
+        state.selectedRunId = state.runs[0] ? state.runs[0].runId : null;
+        state.detail = null;
+        state.selectedNodeId = null;
+        state.rightTab = null;
+        state.lastDetailSig = '';
+        if (state.mainView === 'runs') {
+          renderMain();
+        }
+      } else if (!state.selectedRunId && state.runs.length > 0) {
         state.selectedRunId = state.runs[0].runId;
       }
       var sig = computeRunsSig(state.runs) + '::' + (state.selectedRunId || '');
@@ -1727,13 +3250,17 @@ export function renderUiHtml(): string {
   }
 
   function refreshDetail() {
+    if (state.mainView === 'config') {
+      scheduleDetailPoll();
+      return Promise.resolve();
+    }
     if (!state.selectedRunId) {
       renderMain();
       return Promise.resolve();
     }
     var targetId = state.selectedRunId;
     return fetchJson('/api/runs/' + encodeURIComponent(targetId)).then(function (detail) {
-      if (state.selectedRunId !== targetId) return;
+      if (state.selectedRunId !== targetId || state.mainView === 'config') return;
       state.detail = detail;
       var sig = computeDetailSig(detail);
       if (sig !== state.lastDetailSig) {
@@ -1756,7 +3283,9 @@ export function renderUiHtml(): string {
     refreshRuns().then(refreshDetail);
   }
 
-  // Modal bindings
+  // Nav & Modal bindings
+  document.getElementById('navRuns').addEventListener('click', function () { setMainView('runs'); });
+  document.getElementById('navConfig').addEventListener('click', function () { setMainView('config'); });
   document.getElementById('btnOpenLaunch').addEventListener('click', openLaunchModal);
   document.getElementById('btnCloseLaunch').addEventListener('click', function () {
     document.getElementById('launchModal').classList.remove('open');
@@ -1809,6 +3338,9 @@ export function renderUiHtml(): string {
       state.selectedRunId = res.runId;
       state.selectedNodeId = null;
       state.lastDetailSig = '';
+      state.mainView = 'runs';
+      document.getElementById('navRuns').classList.add('active');
+      document.getElementById('navConfig').classList.remove('active');
       refreshAll();
     }).catch(function (err) {
       errEl.textContent = err.message;

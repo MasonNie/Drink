@@ -1,6 +1,12 @@
 import { existsSync } from "node:fs";
 import { open, readdir, readFile, stat } from "node:fs/promises";
 import { join, posix, resolve, sep } from "node:path";
+import { builtinModels } from "@earendil-works/pi-ai/providers/all";
+import {
+  listSecretStatuses,
+  maskSecret,
+  type SecretStatusEntry,
+} from "../config/env-store.js";
 import { reduceGraph } from "../graph/store.js";
 import { computeRunMetrics } from "../inspect/metrics.js";
 import type {
@@ -114,27 +120,44 @@ export interface UiRunDetail {
 
 export interface UiConfigTaskEntry {
   file: string;
+  readonly: boolean;
   taskId: string;
   objective: string;
   target: TargetSpec;
   budget: BudgetConfig;
   sandboxImage?: string;
+  raw: TaskConfig;
 }
 
 export interface UiConfigModelEntry {
   file: string;
+  readonly: boolean;
   profileId: string;
   mode: ModelProfile["mode"];
   provider: string;
   modelId: string;
   apiKeyEnv?: string;
   apiKeySet: boolean;
+  maskedApiKey: string | null;
+  raw: ModelProfile;
 }
 
 export interface UiConfigsResponse {
   configsDir: string;
+  envFile: string;
   tasks: UiConfigTaskEntry[];
   models: UiConfigModelEntry[];
+  secrets: SecretStatusEntry[];
+}
+
+export interface BuiltinCatalogProvider {
+  id: string;
+  name: string;
+  models: Array<{ id: string; name: string }>;
+}
+
+export interface BuiltinModelCatalog {
+  providers: BuiltinCatalogProvider[];
 }
 
 export interface SpilledOutputResult {
@@ -688,64 +711,102 @@ export async function readSpilledOutput(
   };
 }
 
-export async function listConfigs(configsDir: string): Promise<UiConfigsResponse> {
+export async function listConfigs(
+  configsDir: string,
+  envFilePath = ".env.local",
+): Promise<UiConfigsResponse> {
   const tasks: UiConfigTaskEntry[] = [];
   const models: UiConfigModelEntry[] = [];
   const absConfigsDir = resolve(configsDir);
+  const absEnvFile = resolve(envFilePath);
+  const referencedEnvVars = new Set<string>();
 
-  if (!existsSync(absConfigsDir)) {
-    return { configsDir: absConfigsDir, tasks, models };
+  if (existsSync(absConfigsDir)) {
+    const entries = await readdir(absConfigsDir, { withFileTypes: true });
+    const files = entries
+      .filter((e) => e.isFile() && e.name.endsWith(".json"))
+      .map((e) => e.name)
+      .sort((a, b) => {
+        const aLocal = a.endsWith(".local.json");
+        const bLocal = b.endsWith(".local.json");
+        if (aLocal !== bLocal) return aLocal ? -1 : 1;
+        return a.localeCompare(b);
+      });
+
+    for (const file of files) {
+      const fullPath = join(absConfigsDir, file);
+      const parsed = await readJsonFileSafe<Record<string, unknown>>(fullPath);
+      if (!parsed || typeof parsed !== "object") continue;
+      const readonly = !file.endsWith(".local.json");
+
+      if (
+        typeof parsed.objective === "string" &&
+        parsed.target &&
+        typeof parsed.target === "object"
+      ) {
+        const t = parsed as unknown as TaskConfig;
+        tasks.push({
+          file,
+          readonly,
+          taskId: typeof t.taskId === "string" ? t.taskId : file.replace(/\.json$/i, ""),
+          objective: t.objective,
+          target: t.target,
+          budget: t.budget ?? {},
+          ...(t.sandbox?.image ? { sandboxImage: t.sandbox.image } : {}),
+          raw: t,
+        });
+        continue;
+      }
+
+      if (typeof parsed.profileId === "string" && typeof parsed.modelId === "string") {
+        // Strip any stray inline apiKey field so secrets are never returned via API.
+        const sanitized = { ...parsed };
+        delete sanitized.apiKey;
+        const m = sanitized as unknown as ModelProfile;
+        const apiKeyEnv =
+          typeof m.apiKeyEnv === "string" && m.apiKeyEnv.trim() ? m.apiKeyEnv.trim() : undefined;
+        if (apiKeyEnv) referencedEnvVars.add(apiKeyEnv);
+        const envVal = apiKeyEnv ? process.env[apiKeyEnv]?.trim() : undefined;
+        const apiKeySet = apiKeyEnv ? Boolean(envVal) : true;
+        models.push({
+          file,
+          readonly,
+          profileId: m.profileId,
+          mode: m.mode,
+          provider: String(m.provider ?? "unknown"),
+          modelId: m.modelId,
+          ...(apiKeyEnv ? { apiKeyEnv } : {}),
+          apiKeySet,
+          maskedApiKey: envVal ? maskSecret(envVal) : null,
+          raw: m,
+        });
+      }
+    }
   }
 
-  const entries = await readdir(absConfigsDir, { withFileTypes: true });
-  const files = entries
-    .filter((e) => e.isFile() && e.name.endsWith(".json"))
-    .map((e) => e.name)
-    .sort((a, b) => {
-      const aLocal = a.endsWith(".local.json");
-      const bLocal = b.endsWith(".local.json");
-      if (aLocal !== bLocal) return aLocal ? -1 : 1;
-      return a.localeCompare(b);
+  const secrets = await listSecretStatuses(absEnvFile, referencedEnvVars);
+  return { configsDir: absConfigsDir, envFile: absEnvFile, tasks, models, secrets };
+}
+
+export function getBuiltinModelCatalog(): BuiltinModelCatalog {
+  const registry = builtinModels();
+  const providers: BuiltinCatalogProvider[] = [];
+  for (const p of registry.getProviders()) {
+    let modelList: Array<{ id: string; name: string }> = [];
+    try {
+      modelList = p
+        .getModels()
+        .map((m) => ({ id: m.id, name: m.name || m.id }))
+        .sort((a, b) => a.id.localeCompare(b.id));
+    } catch {
+      modelList = [];
+    }
+    providers.push({
+      id: p.id,
+      name: p.name || p.id,
+      models: modelList,
     });
-
-  for (const file of files) {
-    const fullPath = join(absConfigsDir, file);
-    const parsed = await readJsonFileSafe<Record<string, unknown>>(fullPath);
-    if (!parsed || typeof parsed !== "object") continue;
-
-    if (
-      typeof parsed.objective === "string" &&
-      parsed.target &&
-      typeof parsed.target === "object"
-    ) {
-      const t = parsed as unknown as TaskConfig;
-      tasks.push({
-        file,
-        taskId: typeof t.taskId === "string" ? t.taskId : file.replace(/\.json$/i, ""),
-        objective: t.objective,
-        target: t.target,
-        budget: t.budget ?? {},
-        ...(t.sandbox?.image ? { sandboxImage: t.sandbox.image } : {}),
-      });
-      continue;
-    }
-
-    if (typeof parsed.profileId === "string" && typeof parsed.modelId === "string") {
-      const m = parsed as unknown as ModelProfile;
-      const apiKeyEnv =
-        typeof m.apiKeyEnv === "string" && m.apiKeyEnv.trim() ? m.apiKeyEnv.trim() : undefined;
-      const apiKeySet = apiKeyEnv ? Boolean(process.env[apiKeyEnv]) : true;
-      models.push({
-        file,
-        profileId: m.profileId,
-        mode: m.mode,
-        provider: String(m.provider ?? "unknown"),
-        modelId: m.modelId,
-        ...(apiKeyEnv ? { apiKeyEnv } : {}),
-        apiKeySet,
-      });
-    }
   }
-
-  return { configsDir: absConfigsDir, tasks, models };
+  providers.sort((a, b) => a.id.localeCompare(b.id));
+  return { providers };
 }

@@ -1,12 +1,27 @@
 import { existsSync } from "node:fs";
+import { mkdir, rename, rm, unlink, writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
-import { join, resolve, sep } from "node:path";
-import { loadModelProfile, loadTaskConfig, normalizeTaskConfig, resolveModelProfile } from "../config/loader.js";
+import { dirname, join, resolve, sep } from "node:path";
+import { builtinModels } from "@earendil-works/pi-ai/providers/all";
+import {
+  isValidEnvVarName,
+  loadEnvFileIfUnset,
+  loadLocalEnv,
+  setLocalEnvSecret,
+} from "../config/env-store.js";
+import {
+  loadModelProfile,
+  loadTaskConfig,
+  normalizeTaskConfig,
+  resolveModelProfile,
+  validateModelProfile,
+} from "../config/loader.js";
 import { runV1 } from "../core/outer-loop.js";
 import { runBaseline } from "../modes/baseline.js";
-import type { RunArchitecture, TaskConfig } from "../types/config.js";
+import type { ModelProfile, RunArchitecture, TaskConfig } from "../types/config.js";
 import {
+  getBuiltinModelCatalog,
   isSafeRunId,
   listConfigs,
   listRuns,
@@ -18,12 +33,14 @@ import {
 import { renderUiHtml } from "./page.js";
 
 const MAX_BODY_BYTES = 1_048_576;
+const WRITABLE_LOCAL_CONFIG_RE = /^[a-zA-Z0-9._-]+\.local\.json$/;
 
 export interface UiServerOptions {
   host?: string;
   port?: number;
   runsDir?: string;
   configsDir?: string;
+  envFile?: string;
 }
 
 export interface UiServerHandle {
@@ -117,6 +134,72 @@ function resolveConfigPath(configsDir: string, fileName: string): string {
   return absPath;
 }
 
+function resolveWritableLocalConfigPath(configsDir: string, fileName: string): { file: string; path: string } {
+  const trimmed = fileName.trim();
+  if (
+    !trimmed ||
+    trimmed.includes("/") ||
+    trimmed.includes("\\") ||
+    trimmed.includes("..") ||
+    trimmed.includes("\0")
+  ) {
+    throw new UiHttpError(400, `Invalid config file name: ${fileName}`);
+  }
+  if (!trimmed.endsWith(".local.json")) {
+    throw new UiHttpError(
+      403,
+      "Only *.local.json files can be modified or deleted; save example templates as a new *.local.json file.",
+    );
+  }
+  if (!WRITABLE_LOCAL_CONFIG_RE.test(trimmed)) {
+    throw new UiHttpError(
+      400,
+      "Config filename must contain only letters, digits, '.', '_', '-' and end with '.local.json'.",
+    );
+  }
+  const absRoot = resolve(configsDir);
+  const absPath = resolve(absRoot, trimmed);
+  if (!absPath.startsWith(absRoot + sep)) {
+    throw new UiHttpError(403, "Config path escapes configs directory.");
+  }
+  return { file: trimmed, path: absPath };
+}
+
+async function writeJsonAtomic(filePath: string, value: unknown): Promise<void> {
+  const absPath = resolve(filePath);
+  await mkdir(dirname(absPath), { recursive: true });
+  const tmpPath = `${absPath}.tmp.${process.pid}.${Date.now()}`;
+  await writeFile(tmpPath, `${JSON.stringify(value, null, 2)}\n`, "utf8");
+  await rename(tmpPath, absPath);
+}
+
+function sanitizeModelProfile(raw: unknown): ModelProfile {
+  if (!raw || typeof raw !== "object") {
+    throw new UiHttpError(400, "Invalid model profile: expected JSON object.");
+  }
+  const copy = { ...(raw as Record<string, unknown>) };
+  // Never persist raw API keys into config JSON files.
+  delete copy.apiKey;
+  if (typeof copy.profileId === "string") copy.profileId = copy.profileId.trim();
+  if (typeof copy.provider === "string") copy.provider = copy.provider.trim();
+  if (typeof copy.modelId === "string") copy.modelId = copy.modelId.trim();
+  if (typeof copy.baseUrl === "string") copy.baseUrl = copy.baseUrl.trim();
+  if (typeof copy.name === "string") {
+    const trimmed = copy.name.trim();
+    if (trimmed) copy.name = trimmed;
+    else delete copy.name;
+  }
+  if (typeof copy.apiKeyEnv === "string") {
+    const trimmed = copy.apiKeyEnv.trim();
+    if (trimmed) copy.apiKeyEnv = trimmed;
+    else delete copy.apiKeyEnv;
+  }
+  if (copy.thinkingLevel === "" || copy.thinkingLevel === null) {
+    delete copy.thinkingLevel;
+  }
+  return copy as unknown as ModelProfile;
+}
+
 function parseEndpoints(raw: unknown): string[] | undefined {
   if (Array.isArray(raw)) {
     const cleaned = raw.map((v) => String(v).trim()).filter(Boolean);
@@ -152,6 +235,12 @@ export async function startUiServer(opts?: UiServerOptions): Promise<UiServerHan
   const port = opts?.port ?? 3000;
   const runsDir = resolve(opts?.runsDir ?? "runs");
   const configsDir = resolve(opts?.configsDir ?? "configs");
+  const envFile = resolve(opts?.envFile ?? ".env.local");
+  if (opts?.envFile) {
+    await loadEnvFileIfUnset(envFile);
+  } else {
+    await loadLocalEnv();
+  }
   const activeRuns = new Map<string, ActiveRunInfo>();
   const html = renderUiHtml();
 
@@ -177,8 +266,194 @@ export async function startUiServer(opts?: UiServerOptions): Promise<UiServerHan
       }
 
       if (method === "GET" && pathname === "/api/configs") {
-        const configs = await listConfigs(configsDir);
+        const configs = await listConfigs(configsDir, envFile);
         sendJson(res, 200, configs);
+        return;
+      }
+
+      if (method === "GET" && pathname === "/api/configs/builtin-catalog") {
+        sendJson(res, 200, getBuiltinModelCatalog());
+        return;
+      }
+
+      const taskCfgMatch = pathname.match(/^\/api\/configs\/tasks\/([^/]+)$/);
+      if (taskCfgMatch && (method === "PUT" || method === "DELETE")) {
+        const rawFile = decodeURIComponent(taskCfgMatch[1]!);
+        const { file, path: targetPath } = resolveWritableLocalConfigPath(configsDir, rawFile);
+        if (method === "DELETE") {
+          if (!existsSync(targetPath)) {
+            throw new UiHttpError(404, `Task config not found: ${file}`);
+          }
+          await unlink(targetPath);
+          sendJson(res, 200, { file, deleted: true });
+          return;
+        }
+        const body = (await readJsonBody(req)) as Record<string, unknown>;
+        const rawTask = (body && typeof body === "object" && "task" in body ? body.task : body) as TaskConfig;
+        let normalized: TaskConfig;
+        try {
+          normalized = normalizeTaskConfig(rawTask);
+        } catch (err) {
+          throw new UiHttpError(400, err instanceof Error ? err.message : String(err));
+        }
+        await writeJsonAtomic(targetPath, normalized);
+        sendJson(res, 200, { file, saved: true, task: normalized });
+        return;
+      }
+
+      if (method === "POST" && pathname === "/api/configs/models/test") {
+        const body = (await readJsonBody(req)) as { profile?: unknown; inlineApiKey?: unknown };
+        const profile = sanitizeModelProfile(body.profile);
+        try {
+          validateModelProfile(profile);
+        } catch (err) {
+          throw new UiHttpError(400, err instanceof Error ? err.message : String(err));
+        }
+        const inlineKey =
+          typeof body.inlineApiKey === "string" && body.inlineApiKey.trim()
+            ? body.inlineApiKey.trim()
+            : undefined;
+        const tempEnvVar = inlineKey && profile.apiKeyEnv ? profile.apiKeyEnv : undefined;
+        const prevEnvVal = tempEnvVar ? process.env[tempEnvVar] : undefined;
+
+        const startedAt = Date.now();
+        try {
+          if (tempEnvVar && inlineKey) {
+            process.env[tempEnvVar] = inlineKey;
+          }
+          let resolved;
+          try {
+            resolved = resolveModelProfile(profile);
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            sendJson(res, 200, { ok: false, latencyMs: Date.now() - startedAt, error: msg });
+            return;
+          }
+          const effectiveApiKey = inlineKey ?? resolved.apiKey;
+          const resp = await resolved.models.completeSimple(
+            resolved.model,
+            {
+              messages: [{ role: "user", content: "Reply OK", timestamp: Date.now() }],
+            },
+            {
+              ...(effectiveApiKey !== undefined ? { apiKey: effectiveApiKey } : {}),
+              maxTokens: 16,
+              signal: AbortSignal.timeout(20_000),
+            },
+          );
+          const latencyMs = Date.now() - startedAt;
+          if (resp.stopReason === "error" || resp.stopReason === "aborted") {
+            sendJson(res, 200, {
+              ok: false,
+              latencyMs,
+              stopReason: resp.stopReason,
+              error: resp.errorMessage ?? `Model returned stopReason=${resp.stopReason}`,
+            });
+            return;
+          }
+          const preview = resp.content
+            .filter((c) => c.type === "text")
+            .map((c) => c.text)
+            .join(" ")
+            .trim()
+            .slice(0, 120);
+          sendJson(res, 200, {
+            ok: true,
+            latencyMs,
+            responseModel: resp.model,
+            stopReason: resp.stopReason,
+            preview: preview || "(empty text reply)",
+          });
+        } catch (err) {
+          sendJson(res, 200, {
+            ok: false,
+            latencyMs: Date.now() - startedAt,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        } finally {
+          if (tempEnvVar) {
+            if (prevEnvVal === undefined) delete process.env[tempEnvVar];
+            else process.env[tempEnvVar] = prevEnvVal;
+          }
+        }
+        return;
+      }
+
+      const modelCfgMatch = pathname.match(/^\/api\/configs\/models\/([^/]+)$/);
+      if (modelCfgMatch && (method === "PUT" || method === "DELETE")) {
+        const rawFile = decodeURIComponent(modelCfgMatch[1]!);
+        const { file, path: targetPath } = resolveWritableLocalConfigPath(configsDir, rawFile);
+        if (method === "DELETE") {
+          if (!existsSync(targetPath)) {
+            throw new UiHttpError(404, `Model profile not found: ${file}`);
+          }
+          await unlink(targetPath);
+          sendJson(res, 200, { file, deleted: true });
+          return;
+        }
+        const body = (await readJsonBody(req)) as Record<string, unknown>;
+        const rawProfile =
+          body && typeof body === "object" && "profile" in body ? body.profile : body;
+        const apiKeyValue =
+          body && typeof body === "object" && typeof body.apiKeyValue === "string"
+            ? body.apiKeyValue.trim()
+            : "";
+        const profile = sanitizeModelProfile(rawProfile);
+        try {
+          validateModelProfile(profile);
+        } catch (err) {
+          throw new UiHttpError(400, err instanceof Error ? err.message : String(err));
+        }
+        if (profile.mode === "builtin") {
+          const found = builtinModels().getModel(profile.provider, profile.modelId);
+          if (!found) {
+            throw new UiHttpError(
+              400,
+              `Built-in model not found: provider="${profile.provider}", modelId="${profile.modelId}"`,
+            );
+          }
+        }
+        if (apiKeyValue) {
+          if (!profile.apiKeyEnv || !isValidEnvVarName(profile.apiKeyEnv)) {
+            throw new UiHttpError(
+              400,
+              "To save an API Key, specify a valid apiKeyEnv name (e.g. DEEPSEEK_API_KEY).",
+            );
+          }
+          try {
+            await setLocalEnvSecret(envFile, profile.apiKeyEnv, apiKeyValue);
+          } catch (err) {
+            throw new UiHttpError(400, err instanceof Error ? err.message : String(err));
+          }
+        }
+        await writeJsonAtomic(targetPath, profile);
+        sendJson(res, 200, {
+          file,
+          saved: true,
+          profile,
+          apiKeyUpdated: Boolean(apiKeyValue),
+        });
+        return;
+      }
+
+      if (method === "PUT" && pathname === "/api/secrets") {
+        const body = (await readJsonBody(req)) as { envVar?: unknown; value?: unknown };
+        if (typeof body.envVar !== "string" || !body.envVar.trim()) {
+          throw new UiHttpError(400, "envVar is required.");
+        }
+        const value =
+          body.value === null || body.value === undefined
+            ? null
+            : typeof body.value === "string"
+              ? body.value
+              : String(body.value);
+        try {
+          await setLocalEnvSecret(envFile, body.envVar, value);
+        } catch (err) {
+          throw new UiHttpError(400, err instanceof Error ? err.message : String(err));
+        }
+        const refreshed = await listConfigs(configsDir, envFile);
+        sendJson(res, 200, { ok: true, secrets: refreshed.secrets });
         return;
       }
 
@@ -353,10 +628,49 @@ export async function startUiServer(opts?: UiServerOptions): Promise<UiServerHan
       }
 
       const detailMatch = pathname.match(/^\/api\/runs\/([^/]+)$/);
-      if (method === "GET" && detailMatch) {
+      if (detailMatch && method === "GET") {
         const runId = decodeURIComponent(detailMatch[1]!);
         const detail = await loadRunDetail(runsDir, runId, activeRuns);
         sendJson(res, 200, detail);
+        return;
+      }
+
+      if (detailMatch && method === "DELETE") {
+        const runId = decodeURIComponent(detailMatch[1]!);
+        if (!isSafeRunId(runId)) {
+          throw new UiHttpError(400, "Invalid runId.");
+        }
+        if (activeRuns.has(runId)) {
+          throw new UiHttpError(
+            409,
+            `Run is currently running in UI: ${runId}. Abort it before deleting.`,
+          );
+        }
+        const absRoot = resolve(runsDir);
+        const targetDir = resolve(absRoot, runId);
+        if (!targetDir.startsWith(absRoot + sep)) {
+          throw new UiHttpError(403, "Run path escapes runs directory.");
+        }
+        if (!existsSync(targetDir)) {
+          throw new UiHttpError(404, `Run not found: ${runId}`);
+        }
+        const force = parsedUrl.searchParams.get("force") === "1";
+        if (!force) {
+          try {
+            const detail = await loadRunDetail(runsDir, runId, activeRuns);
+            if (detail.liveProgress.isRunning) {
+              throw new UiHttpError(
+                409,
+                `Run appears to be actively running externally: ${runId}. Stop it first or delete with force=1.`,
+              );
+            }
+          } catch (err) {
+            if (err instanceof UiHttpError && err.statusCode === 409) throw err;
+            // Allow deleting incomplete/corrupt directories that lack trace/graph/snapshot files.
+          }
+        }
+        await rm(targetDir, { recursive: true, force: true });
+        sendJson(res, 200, { runId, deleted: true });
         return;
       }
 

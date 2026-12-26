@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { loadLocalEnv } from "./config/env-store.js";
 import { loadModelProfile, loadTaskConfig, resolveModelProfile } from "./config/loader.js";
 import { runV1 } from "./core/outer-loop.js";
 import { readGraphEvents } from "./graph/store.js";
@@ -30,6 +31,7 @@ function printUsage(): void {
 }
 
 async function main(): Promise<void> {
+  await loadLocalEnv();
   const args = process.argv.slice(2);
   const cmd = args[0];
 

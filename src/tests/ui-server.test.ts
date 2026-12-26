@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -337,6 +340,9 @@ test("UI server serves offline HTML with valid JS, lists/inspects live & done ru
       assert.equal(htmlRes.status, 200);
       const html = await htmlRes.text();
       assert.ok(html.includes("Drink Console"));
+      assert.ok(html.includes("一屏适配"));
+      assert.ok(html.includes("删除记录"));
+      assert.ok(html.includes("data-delete-run"));
       assert.ok(!html.includes("fonts.googleapis"));
       assert.ok(!html.includes("cdn.jsdelivr"));
       assert.ok(!html.includes("unpkg.com"));
@@ -445,11 +451,289 @@ test("UI server serves offline HTML with valid JS, lists/inspects live & done ru
       // Test POST /api/runs/:runId/abort on unknown run
       const badAbort = await fetch(handle.url + "/api/runs/no-such-run/abort", { method: "POST" });
       assert.equal(badAbort.status, 404);
+
+      // Test DELETE /api/runs/:runId validation and deletion
+      const badDel1 = await fetch(handle.url + "/api/runs/" + encodeURIComponent("../configs"), {
+        method: "DELETE",
+      });
+      assert.equal(badDel1.status, 400);
+
+      const badDel2 = await fetch(handle.url + "/api/runs/" + encodeURIComponent("bad id"), {
+        method: "DELETE",
+      });
+      assert.equal(badDel2.status, 400);
+
+      const missDel = await fetch(handle.url + "/api/runs/no-such-run", { method: "DELETE" });
+      assert.equal(missDel.status, 404);
+
+      // Actively running CLI run rejected with 409 without force=1
+      const activeDel = await fetch(handle.url + "/api/runs/live-v1", { method: "DELETE" });
+      assert.equal(activeDel.status, 409);
+      assert.equal(existsSync(liveDir), true);
+
+      // Completed run deleted cleanly and removed from GET /api/runs
+      const doneDel = await fetch(handle.url + "/api/runs/done-base", { method: "DELETE" });
+      assert.equal(doneDel.status, 200);
+      const doneDelJson = (await doneDel.json()) as { runId: string; deleted: boolean };
+      assert.equal(doneDelJson.runId, "done-base");
+      assert.equal(doneDelJson.deleted, true);
+      assert.equal(existsSync(doneBaseDir), false);
+
+      // External running run can be force-deleted with ?force=1
+      const forceDel = await fetch(handle.url + "/api/runs/live-v1?force=1", { method: "DELETE" });
+      assert.equal(forceDel.status, 200);
+      assert.equal(existsSync(liveDir), false);
+
+      const afterRunsRes = await fetch(handle.url + "/api/runs");
+      const afterRunsJson = (await afterRunsRes.json()) as { runs: Array<{ runId: string }> };
+      assert.equal(afterRunsJson.runs.length, 1);
+      assert.equal(afterRunsJson.runs[0]?.runId, "done-v1");
     } finally {
       await handle.close();
     }
   } finally {
     delete process.env.DRINK_UI_TEST_KEY;
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("UI Config Center manages local task/model configs, isolates .env.local secrets, protects examples, and tests model connectivity", async () => {
+  const root = await mkdtemp(join(tmpdir(), "drink-ui-cfg-"));
+  const runsDir = join(root, "runs");
+  const configsDir = join(root, "configs");
+  const envFile = join(root, ".env.local");
+  await mkdir(runsDir, { recursive: true });
+  await mkdir(configsDir, { recursive: true });
+
+  const envVarName = "DRINK_TEST_WEB_SECRET_KEY";
+  const secretVal = "sk-test-web-secret-value-123456";
+  delete process.env[envVarName];
+
+  // Seed readonly example templates
+  await writeFile(
+    join(configsDir, "task.example.json"),
+    JSON.stringify({
+      taskId: "example-task",
+      objective: "Example objective",
+      target: { name: "example", endpoints: ["http://127.0.0.1:8080"] },
+      sandbox: { image: "drink-kali-slim:latest" },
+      budget: { maxWallTimeSec: 900, stepBashBudget: 15 },
+    }),
+    "utf8",
+  );
+  await writeFile(
+    join(configsDir, "model_profile.example.json"),
+    JSON.stringify({
+      profileId: "example-model",
+      mode: "builtin",
+      provider: "deepseek",
+      modelId: "deepseek-chat",
+      apiKeyEnv: "DEEPSEEK_API_KEY",
+    }),
+    "utf8",
+  );
+
+  // Tiny mock OpenAI Chat Completions SSE server for connectivity testing
+  const mockLlm = createServer((req, res) => {
+    if (req.url === "/v1/chat/completions" && req.method === "POST") {
+      res.writeHead(200, { "content-type": "text/event-stream; charset=utf-8" });
+      const chunk1 = {
+        id: "chatcmpl-mock-1",
+        object: "chat.completion.chunk",
+        created: Math.floor(Date.now() / 1000),
+        model: "mock-model",
+        choices: [{ index: 0, delta: { role: "assistant", content: "OK" }, finish_reason: null }],
+      };
+      const chunk2 = {
+        id: "chatcmpl-mock-1",
+        object: "chat.completion.chunk",
+        created: Math.floor(Date.now() / 1000),
+        model: "mock-model",
+        choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
+        usage: { prompt_tokens: 4, completion_tokens: 1, total_tokens: 5 },
+      };
+      res.write(`data: ${JSON.stringify(chunk1)}\n\n`);
+      res.write(`data: ${JSON.stringify(chunk2)}\n\n`);
+      res.end("data: [DONE]\n\n");
+      return;
+    }
+    res.writeHead(404);
+    res.end("not found");
+  });
+  await new Promise<void>((resolve) => mockLlm.listen(0, "127.0.0.1", resolve));
+  const mockPort = (mockLlm.address() as AddressInfo).port;
+
+  const handle = await startUiServer({
+    host: "127.0.0.1",
+    port: 0,
+    runsDir,
+    configsDir,
+    envFile,
+  });
+
+  try {
+    // 1. Builtin model catalog endpoint
+    const catRes = await fetch(handle.url + "/api/configs/builtin-catalog");
+    assert.equal(catRes.status, 200);
+    const catJson = (await catRes.json()) as {
+      providers: Array<{ id: string; models: Array<{ id: string }> }>;
+    };
+    assert.ok(catJson.providers.length > 0);
+    assert.ok(catJson.providers.some((p) => p.models.length > 0));
+
+    // 2. Readonly example templates must reject PUT/DELETE with 403
+    const forbidTaskPut = await fetch(handle.url + "/api/configs/tasks/task.example.json", {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ task: { taskId: "x" } }),
+    });
+    assert.equal(forbidTaskPut.status, 403);
+
+    const forbidModelDel = await fetch(
+      handle.url + "/api/configs/models/model_profile.example.json",
+      { method: "DELETE" },
+    );
+    assert.equal(forbidModelDel.status, 403);
+
+    // 3. Task config validation & CRUD
+    const badTaskRes = await fetch(handle.url + "/api/configs/tasks/web-test.local.json", {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ task: { taskId: "bad" } }),
+    });
+    assert.equal(badTaskRes.status, 400);
+
+    const putTaskRes = await fetch(handle.url + "/api/configs/tasks/web-test.local.json", {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        task: {
+          taskId: "web-task-1",
+          objective: "Check endpoint from Web UI",
+          target: { name: "mock-target", endpoints: ["http://127.0.0.1:8080"] },
+          sandbox: { image: "drink-smoke-alpine:test" },
+          budget: { maxWallTimeSec: 300, stepBashBudget: 12 },
+        },
+      }),
+    });
+    assert.equal(putTaskRes.status, 200);
+
+    // 4. Model config CRUD + secret isolation into .env.local & live process.env
+    const putModelRes = await fetch(handle.url + "/api/configs/models/web-model.local.json", {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        profile: {
+          profileId: "web-custom-model",
+          mode: "custom",
+          provider: "mock-gw",
+          modelId: "mock-model",
+          api: "openai-completions",
+          baseUrl: `http://127.0.0.1:${mockPort}/v1`,
+          apiKeyEnv: envVarName,
+          apiKey: "should-be-stripped-from-json",
+          contextWindow: 32000,
+          maxTokens: 1024,
+        },
+        apiKeyValue: secretVal,
+      }),
+    });
+    assert.equal(putModelRes.status, 200);
+    const putModelJson = (await putModelRes.json()) as { apiKeyUpdated: boolean };
+    assert.equal(putModelJson.apiKeyUpdated, true);
+
+    // JSON file on disk MUST NOT contain secret or apiKey field
+    const savedModelText = await readFile(join(configsDir, "web-model.local.json"), "utf8");
+    assert.ok(!savedModelText.includes(secretVal));
+    assert.ok(!savedModelText.includes("should-be-stripped-from-json"));
+    assert.ok(!savedModelText.includes('"apiKey"'));
+
+    // .env.local & live process.env MUST contain the secret immediately
+    const envFileText = await readFile(envFile, "utf8");
+    assert.ok(envFileText.includes(`${envVarName}=${secretVal}`));
+    assert.equal(process.env[envVarName], secretVal);
+
+    // GET /api/configs MUST reflect changes and mask the secret
+    const cfgRes = await fetch(handle.url + "/api/configs");
+    const cfgText = await cfgRes.text();
+    assert.ok(!cfgText.includes(secretVal));
+    const cfgJson = JSON.parse(cfgText) as {
+      tasks: Array<{ file: string; readonly: boolean }>;
+      models: Array<{ file: string; readonly: boolean; apiKeySet: boolean; maskedApiKey: string | null }>;
+      secrets: Array<{ envVar: string; isSet: boolean; maskedPreview: string | null }>;
+    };
+    assert.ok(cfgJson.tasks.some((t) => t.file === "web-test.local.json" && t.readonly === false));
+    assert.ok(cfgJson.tasks.some((t) => t.file === "task.example.json" && t.readonly === true));
+    const savedModelEntry = cfgJson.models.find((m) => m.file === "web-model.local.json");
+    assert.ok(savedModelEntry);
+    assert.equal(savedModelEntry.apiKeySet, true);
+    assert.equal(savedModelEntry.maskedApiKey, "sk-***3456");
+
+    // 5. Model connectivity test (success & unreachable)
+    const testOkRes = await fetch(handle.url + "/api/configs/models/test", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        profile: {
+          profileId: "web-custom-model",
+          mode: "custom",
+          provider: "mock-gw",
+          modelId: "mock-model",
+          api: "openai-completions",
+          baseUrl: `http://127.0.0.1:${mockPort}/v1`,
+          apiKeyEnv: envVarName,
+          contextWindow: 32000,
+          maxTokens: 1024,
+        },
+      }),
+    });
+    assert.equal(testOkRes.status, 200);
+    const testOkJson = (await testOkRes.json()) as { ok: boolean; preview?: string; latencyMs: number };
+    assert.equal(testOkJson.ok, true);
+    assert.ok((testOkJson.preview ?? "").includes("OK"));
+
+    const testFailRes = await fetch(handle.url + "/api/configs/models/test", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        profile: {
+          profileId: "bad-gw",
+          mode: "custom",
+          provider: "mock-gw",
+          modelId: "mock-model",
+          api: "openai-completions",
+          baseUrl: "http://127.0.0.1:9/v1",
+          contextWindow: 32000,
+          maxTokens: 1024,
+        },
+      }),
+    });
+    assert.equal(testFailRes.status, 200);
+    const testFailJson = (await testFailRes.json()) as { ok: boolean; error?: string };
+    assert.equal(testFailJson.ok, false);
+    assert.ok(testFailJson.error && testFailJson.error.length > 0);
+
+    // 6. PUT /api/secrets clear & DELETE local configs
+    const clearRes = await fetch(handle.url + "/api/secrets", {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ envVar: envVarName, value: null }),
+    });
+    assert.equal(clearRes.status, 200);
+    assert.equal(process.env[envVarName], undefined);
+
+    const delTaskRes = await fetch(handle.url + "/api/configs/tasks/web-test.local.json", {
+      method: "DELETE",
+    });
+    assert.equal(delTaskRes.status, 200);
+    const delModelRes = await fetch(handle.url + "/api/configs/models/web-model.local.json", {
+      method: "DELETE",
+    });
+    assert.equal(delModelRes.status, 200);
+  } finally {
+    delete process.env[envVarName];
+    await handle.close();
+    mockLlm.close();
     await rm(root, { recursive: true, force: true });
   }
 });

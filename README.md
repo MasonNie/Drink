@@ -8,7 +8,7 @@
 
 ## 核心架构与边界
 
-基于 [`@earendil-works/pi-agent-core@1.11.0`](https://www.npmjs.com/package/@earendil-works/pi-agent-core) 与 [`@earendil-works/pi-ai@1.11.0`](https://www.npmjs.com/package/@earendil-works/pi-ai) 构建（纯 ESM，零 `node-gyp` 原生依赖，无数据库、无 WebUI、无重框架）。
+基于 [`@earendil-works/pi-agent-core@1.11.0`](https://www.npmjs.com/package/@earendil-works/pi-agent-core) 与 [`@earendil-works/pi-ai@1.11.0`](https://www.npmjs.com/package/@earendil-works/pi-ai) 构建（纯 ESM，零 `node-gyp` 原生依赖，无数据库、无重框架，内置零依赖本地控制台）。
 
 - **第一性原理准则**：任何配置、工具、类型或控制逻辑必须证明“删掉会导致架构退化或实验失真”，拒绝出于惯性或“别人有”的叠甲。
 - **外层 Loop（`Decide → Execute → 落事件`）**：正常停机信号仅两个——预算熔断（`budget_exceeded`，默认全局主停机线仅 `maxWallTimeSec: 900`；`maxTotalBashCalls` / `maxOuterRounds` / `maxTotalTokens` 均为可选、默认不限）与 Decider 显式终止（`decider_stop`）。
@@ -92,7 +92,7 @@ node dist/cli.js compare runs/demo-v1 runs/demo-base
 node dist/cli.js ui --port 3000
 ```
 
-常用参数：`--runs-dir <dir>`（默认 `runs`）、`--run-id <id>`、`--keep-container`（结束时保留容器用于排错）、`--overwrite`（覆盖已有同名运行目录，默认拒绝续写以防污染对照数据）。`ui` 支持 `--host`、`--port`、`--runs-dir`、`--configs-dir`，纯 `node:http` 零额外依赖、离线可用，可实时观测 FGS 因果图、条件化 Fact、执行进度流与 `.tool_outputs/` 原文并直接发起/中止运行（不侵入核心循环与 CLI）。`inspect` 输出基于 `trace.jsonl` 的紧凑 `Action Timeline`（V1 与基线均可见关键 `bash` 步骤，被拦截动作标为 `BLOCKED`）以及 `stop` 事件的 `supportingFactIds`；`compare` 展示 `stopReason (outcome)`、`bashCallsPerMin`、`dPromptTokens`（含缓存完整提示词增量）、`uncachedTokens (input+output)`、`cacheReadTokens`、双臂最终 `Final Summaries`，并区分 `decideLlmCalls` 与 `executeOrBaseLlmCalls`。
+常用参数：`--runs-dir <dir>`（默认 `runs`）、`--run-id <id>`、`--keep-container`（结束时保留容器用于排错）、`--overwrite`（覆盖已有同名运行目录，默认拒绝续写以防污染对照数据）。`ui` 支持 `--host`、`--port`、`--runs-dir`、`--configs-dir`，纯 `node:http` 零额外依赖、离线可用，包含单屏实时进度监控（自适应多行横向一屏适配 FGS 流程图、点击节点右侧直显详情与因果高亮、执行流与 `.tool_outputs/` 原文、发起/中止/删除运行记录）以及**配置中心**（实时编辑保存 `*.local.json` 任务/沙箱与后端模型配置、支持内置模型目录与一键连通性测试、密钥隔离存储于 `.env.local` 并即时生效，且保护 `*.example.json` 模板只读）。`inspect` 输出基于 `trace.jsonl` 的紧凑 `Action Timeline`（V1 与基线均可见关键 `bash` 步骤，被拦截动作标为 `BLOCKED`）以及 `stop` 事件的 `supportingFactIds`；`compare` 展示 `stopReason (outcome)`、`bashCallsPerMin`、`dPromptTokens`（含缓存完整提示词增量）、`uncachedTokens (input+output)`、`cacheReadTokens`、双臂最终 `Final Summaries`，并区分 `decideLlmCalls` 与 `executeOrBaseLlmCalls`。
 
 ---
 
