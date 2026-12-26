@@ -114,6 +114,11 @@ export function computeRunMetrics(
   let longOutputCount = 0;
   const postLongOutputContextDeltas: RunMetrics["postLongOutputContextDeltas"] = [];
 
+  const getPromptTokens = (ev: TraceLlmCallEvent): number =>
+    Math.max(0, ev.usage.input ?? 0) +
+    Math.max(0, ev.usage.cacheRead ?? 0) +
+    Math.max(0, ev.usage.cacheWrite ?? 0);
+
   for (let i = 0; i < traceEvents.length; i += 1) {
     const ev = traceEvents[i]!;
     if (ev.type !== "tool_call" || ev.toolName !== "bash" || !ev.truncation?.truncated) {
@@ -126,7 +131,7 @@ export function computeRunMetrics(
     postLongOutputContextDeltas.push({
       toolCallId: ev.toolCallId,
       rawLines: ev.truncation.rawLines,
-      deltaInputTokens: prev && next ? next.usage.input - prev.usage.input : null,
+      deltaInputTokens: prev && next ? getPromptTokens(next) - getPromptTokens(prev) : null,
       deltaContextChars:
         prev && next ? next.request.contextChars - prev.request.contextChars : null,
     });

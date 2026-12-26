@@ -7,6 +7,12 @@
 
 ## 1. 目标与边界
 
+### 1.0 第一性原理准入准则（核心理念）
+任何新增或保留的配置项、工具、类型、提示词或控制逻辑，都必须先回答两个问题：
+1. 它解决的是不是本项目架构或对照实验的**真实刚需**？
+2. **如果删掉它**，架构会不会退化，或者对照实验会不会失真？
+凡是出于“以防万一 / 工程惯性 / 别的项目有所以我也加上”的设计，一律拒绝引入或立即清理。
+
 ### 1.1 实验目标
 在同一靶场（外部独立提供，通过 `task.json` 引用）、同一云端模型（通过 `model_profile.json` 引用）下，验证极简 Cairn_Y 风格架构（**双模式 + FGS 只追加图**）是否在 token 消耗、轮次、上下文增长与重复率等结构性信号上方向性优于 **裸 `pi` 单循环基线**。
 
@@ -103,7 +109,7 @@ Drink/
 初始化：加载 task.json + model_profile.json -> 启动 Kali 容器 -> 写入 goal_init -> 写入 trace run_start
 
 while (true):
-  1. 检查预算（`maxTotalBashCalls` / 外层轮次 `maxOuterRounds` / 墙钟 `maxWallTimeSec` / 可选安全阀 `maxTotalTokens`）
+  1. 检查预算（默认主停机线 `maxWallTimeSec: 900`；`maxTotalBashCalls` / `maxOuterRounds` / `maxTotalTokens` 为可选显式上限）
      └─ 超限 -> 追加 graph stop(reason="budget_exceeded") -> 结束
   2. 投影当前 GraphState -> 启动 Decide（干净上下文 + toolExecution:"sequential"）
      ├─ 若 Decide 调用 stop_task -> 追加 graph stop(reason="decider_stop") -> 结束
@@ -135,7 +141,7 @@ while (true):
 | **工具并发** | `toolExecution: "sequential"` | `toolExecution: "sequential"` | `toolExecution: "sequential"` |
 | **可用工具** | `plan_step`、`stop_task`（仅两工具，`stop_task(outcome="achieved")` 强校验存在 `supportingFactIds`；无 `read_graph_detail`） | 探索期：`bash`、`query_graph`、`submit_fact`；CONCLUDE 态：仅 `submit_fact` | `bash`（仅此 1 个执行工具） |
 | **单轮直出** | `plan_step` / `stop_task` 返回 `terminate: true` | `submit_fact(finishStep: true)` 返回 `terminate: true` | 模型无 toolCall 时自然结束 |
-| **预算熔断** | `finishTurn` 检查全局预算 + `maxDecideTurns` | `stepBashBudget`（默认 `15`）+ `maxStepTurns`（默认 `20`）+ `stepWrapUpGrace` 只读收尾 + 全局确定性预算 + 可选 `maxTotalTokens` 安全阀 | `finishTurn` 检查全局 `maxTotalBashCalls` + `maxWallTimeSec` + `maxBaselineTurns` + 可选 `maxTotalTokens` |
+| **预算熔断** | `finishTurn` 检查全局预算 + 内部 `maxDecideTurns`（默认 `3`） | `stepBashBudget`（默认 `15`）+ 内部 `stepWrapUpGrace`（默认 `2`）收尾 + 内部防空转 `maxStepTurns`（`max(stepBashBudget+10, 25)`）+ 默认 `maxWallTimeSec` | `finishTurn` 检查默认 `maxWallTimeSec` + 内部宽松防空转 `maxBaselineTurns`（未设步数上限时默认 `500`）+ 可选显式上限 |
 | **上下文来源** | 纯图投影 `projectGraphForDecide(graphState)`（按 Prefix Cache 稳定顺序组织） | 当前 Step 定义 + O(1) 图规模提示（总数与 ID 范围，不塞全历史索引）+ Decide `basedOnFactIds` 展开详情 | 全量历史消息累积（原生单循环） |
 
 ### 4.3 FGS 只追加图（`graph.jsonl`）
@@ -148,9 +154,9 @@ while (true):
 5. `stop`：记录 `reason`（`decider_stop | budget_exceeded | error | aborted`）、`outcome`、`summary`、`supportingFactIds`。
 
 **Decide 图投影规则（`projectGraphForDecide`）**：
-- 为最大化跨轮 Prefix Cache 命中率，投影按“静态 → 只追加历史 → 动态尾部”顺序输出：
+- 为最大化跨轮 Prefix Cache 命中率并防止长任务投影膨胀，投影按“静态 → 只追加历史 → 动态尾部”顺序输出：
   1. `# Goal`（静态任务目标）；
-  2. `# Graph History`（标题不含可变计数；按 `stepOrder` 严格只追加渲染每个 Step 摘要、attempts 退出码与被动 `durationMs` 耗时，并在该 Step 下内联其 `fact_recorded` 的三语义字段：`condition` / `rawObservation` / `untestedVariants`）；
+  2. `# Graph History`（标题不含可变计数；按 `stepOrder` 严格只追加渲染每个 Step 摘要、`attempts` 一行统计汇总 `bashTime/timeouts/repeats`，仅对 `TIMEOUT`、`[repeat]` 或截断溢出 `ref=...` 的异常命令附明细，并在该 Step 下内联其 `fact_recorded` 的三语义字段：`condition` / `rawObservation` / `untestedVariants`）；
   3. `# Budget`（动态可变区放在底部：轮次、已完 Step/Fact 数、bash 次数、墙钟、token）；
   4. `# Decision Instructions`（中性领域无关指令：把 `untestedVariants` 视为局部条件边界而非必做清单；明确 `basedOnFactIds` 是 Execute 干净上下文唯一自动展开的事实列表；`stop_task(outcome="achieved")` 须引用真实存在的 `supportingFactIds`）。
 - **绝不把 Execute 的原始对话过程或长 bash 输出塞进 Decide 上下文**。
@@ -199,8 +205,10 @@ V1 与裸 `pi` 基线输出**完全一致的事件 Schema**（定义见 [src/typ
 3. **Fact 条件字段完整率**：
    - 提交侧：`accepted / (accepted + rejected)`；
    - 图落盘侧：`graph.jsonl` 中全部 `fact_recorded` 三字段均非空的比例（V1 验收硬门槛要求 100%）。
-4. **长输出后下一轮 Decide 上下文长度变化**：每次 `tool_call[truncation.truncated=true]` 后，对比其后下一条 `llm_call[mode="decide"]` 与前一条 `llm_call[mode="decide"]` 的 `usage.input` / `contextChars` 差值（基线对比相邻两条 `llm_call[mode="baseline"]` 的增量）。
+4. **长输出后下一轮 Decide 上下文长度变化**：每次 `tool_call[truncation.truncated=true]` 后，对比其后下一条 `llm_call[mode="decide"]` 与前一条 `llm_call[mode="decide"]` 的完整提示词 token（`usage.input + usage.cacheRead + usage.cacheWrite`，在报告中展示为 `dPromptTokens`，JSON 字段名保持 `deltaInputTokens` 兼容）与 `contextChars` 差值（基线对比相邻两条 `llm_call[mode="baseline"]` 的增量）。
 5. **动作重复率**：`tool_call[toolName="bash" && repeat=true].length / tool_call[toolName="bash"].length`。
+
+**墙钟截止下的吞吐不对称说明**：默认仅靠 `maxWallTimeSec` 截止时，V1 的 Decide/Conclude 切换和缓存行为可能使相同时间窗内的 `bashCalls` 总数与基线不同。解读 `compare` 时应将 `stopReason (outcome)` 与 `bashCalls (repeat/total)`、`bashCallsPerMin` 合并查看；若需严格固定交互次数变量，可在 `task.json` 显式设置可选的 `maxTotalBashCalls`。
 
 ---
 

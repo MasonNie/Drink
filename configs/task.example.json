@@ -7,32 +7,10 @@
     "notes": "Replace with your external authorized lab endpoint. Never hardcode targets in source."
   },
   "sandbox": {
-    "containerMode": "ephemeral",
-    "image": "drink-kali-slim:latest",
-    "network": "bridge",
-    "addHostGateway": true,
-    "commandTimeoutSec": 90,
-    "memoryMb": 2048,
-    "cpus": 2,
-    "pidsLimit": 256,
-    "keepContainer": false,
-    "truncation": {
-      "enabled": true,
-      "maxLines": 120,
-      "headLines": 50,
-      "tailLines": 50,
-      "maxBytes": 24576
-    }
+    "image": "drink-kali-slim:latest"
   },
   "budget": {
-    "maxTotalBashCalls": 80,
-    "maxOuterRounds": 12,
-    "stepBashBudget": 15,
-    "stepWrapUpGrace": 2,
-    "maxDecideTurns": 3,
-    "maxStepTurns": 20,
-    "maxBaselineTurns": 100,
-    "maxWallTimeSec": 900
-  },
-  "tags": ["smoke"]
+    "maxWallTimeSec": 900,
+    "stepBashBudget": 15
+  }
 }

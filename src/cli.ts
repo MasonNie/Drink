@@ -114,13 +114,15 @@ async function main(): Promise<void> {
     const v1GraphPath = join(v1Dir, "graph.jsonl");
     const v1Graph = existsSync(v1GraphPath) ? await readGraphEvents(v1GraphPath) : undefined;
     const v1Metrics = computeRunMetrics(v1Trace, v1Graph);
+    const v1End = [...v1Trace].reverse().find((e) => e.type === "run_end");
 
     const baseTrace = await readTraceEvents(join(baseDir, "trace.jsonl"));
     const baseGraphPath = join(baseDir, "graph.jsonl");
     const baseGraph = existsSync(baseGraphPath) ? await readGraphEvents(baseGraphPath) : undefined;
     const baseMetrics = computeRunMetrics(baseTrace, baseGraph);
+    const baseEnd = [...baseTrace].reverse().find((e) => e.type === "run_end");
 
-    console.log(formatCompareReport(v1Dir, v1Metrics, baseDir, baseMetrics));
+    console.log(formatCompareReport(v1Dir, v1Metrics, baseDir, baseMetrics, v1End, baseEnd));
     return;
   }
 

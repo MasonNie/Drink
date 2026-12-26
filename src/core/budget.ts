@@ -4,8 +4,8 @@ import type { BudgetSnapshot, BudgetTracker } from "../types/runtime.js";
 
 /**
  * Shared runtime budget tracker for V1 outer loop, Decide, Execute, and bare pi baseline.
- * Primary budget is deterministic (`maxTotalBashCalls` + `maxWallTimeSec` + `maxOuterRounds`),
- * inspired by Ncode's tool-call budget. `maxTotalTokens` is an optional gross safety cap only.
+ * Default global cutoff is `maxWallTimeSec`; `maxTotalBashCalls`, `maxOuterRounds`, and
+ * `maxTotalTokens` are optional explicit caps.
  */
 export class DefaultBudgetTracker implements BudgetTracker {
   private readonly config: BudgetConfig;
@@ -64,7 +64,11 @@ export class DefaultBudgetTracker implements BudgetTracker {
   }
 
   isOuterRoundLimitReached(): boolean {
-    return this.outerRounds >= this.config.maxOuterRounds;
+    return (
+      typeof this.config.maxOuterRounds === "number" &&
+      this.config.maxOuterRounds > 0 &&
+      this.outerRounds >= this.config.maxOuterRounds
+    );
   }
 
   isExceeded(): boolean {
@@ -89,7 +93,7 @@ export class DefaultBudgetTracker implements BudgetTracker {
       elapsedMs / 1000 >= this.config.maxWallTimeSec
     ) {
       exceededReason = `maxWallTimeSec reached (${Math.round(elapsedMs / 1000)}s >= ${this.config.maxWallTimeSec}s)`;
-    } else if (this.outerRounds >= this.config.maxOuterRounds) {
+    } else if (this.isOuterRoundLimitReached()) {
       exceededReason = `maxOuterRounds reached (${this.outerRounds} >= ${this.config.maxOuterRounds})`;
     }
 

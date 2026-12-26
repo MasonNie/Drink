@@ -1,16 +1,5 @@
-import type {
-  AgentContext,
-  AgentEvent,
-  AgentLoopConfig,
-  AgentMessage,
-  AgentTool,
-  AgentToolResult,
-  FinishTurn,
-  StreamFn,
-  ToolExecutionMode,
-} from "@earendil-works/pi-agent-core";
-import type { Api, Model, SystemMessage, Usage } from "@earendil-works/pi-ai";
-import type { ResolvedModelConfig, SandboxConfig } from "./config.js";
+import type { Usage } from "@earendil-works/pi-ai";
+import type { SandboxConfig } from "./config.js";
 import type {
   ActionAttemptRecord,
   ConditionalFactInput,
@@ -140,29 +129,6 @@ export interface RunResult {
   metrics: RunMetrics;
 }
 
-/**
- * Compile-time contract bindings to `@earendil-works/pi-agent-core@1.11.0` & `@earendil-works/pi-ai@1.11.0`.
- * Note 1.11.0 changes:
- * - `AgentContext` holds `{ messages, tools }`; system instructions live in leading `SystemMessage`.
- * - `finishTurn` replaces `shouldStopAfterTurn` and returns `{ action: "end" | "continue" } | void`.
- * - `AgentToolResult` natively supports `isError?: boolean` while keeping `details`.
- * - `streamFn` is explicit (`models.streamSimple.bind(models)` wrapped with trace collector).
- */
-export interface PiLoopBindings {
-  model: Model<Api>;
-  leadingSystemMessage: SystemMessage;
-  context: AgentContext;
-  config: AgentLoopConfig;
-  finishTurn: FinishTurn;
-  toolExecution: ToolExecutionMode;
-  streamFn: StreamFn;
-  onEvent: (event: AgentEvent) => Promise<void> | void;
-  tools: AgentTool<any, any>[];
-  sampleBashResult?: AgentToolResult<BashToolDetails>;
-  sampleFactResult?: AgentToolResult<SubmitFactToolDetails>;
-  sampleMessage?: AgentMessage;
-}
-
 /** Read-only facade passed to Execute tools (`query_graph`) and repeat checker. */
 export interface ReadOnlyGraphView {
   getState(): Readonly<GraphState>;
@@ -174,13 +140,4 @@ export interface ReadOnlyGraphView {
 export interface TraceSink {
   emit(event: TraceEventInput): Promise<void>;
   getAllEvents(): readonly TraceEvent[];
-}
-
-/** Runtime context bundle for creating Decide / Execute / Baseline loops. */
-export interface ModeRuntimeDeps {
-  runId: string;
-  resolvedModel: ResolvedModelConfig;
-  sandbox: SandboxExecutor;
-  budget: BudgetTracker;
-  trace: TraceSink;
 }

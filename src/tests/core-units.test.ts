@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import type { Usage } from "@earendil-works/pi-ai";
-import { resolveModelProfile } from "../config/loader.js";
+import { normalizeTaskConfig, resolveModelProfile } from "../config/loader.js";
 import { DefaultBudgetTracker } from "../core/budget.js";
 import { projectGraphForDecide } from "../graph/projection.js";
 import { computeBashSignature, normalizeBashCommand } from "../graph/signature.js";
@@ -15,13 +15,13 @@ import { createDecideTools } from "../tools/decide-tools.js";
 import { validateConditionalFact } from "../tools/submit-fact.js";
 import type { TraceEvent } from "../types/trace.js";
 
-function makeUsage(input: number, output: number, totalTokens?: number): Usage {
+function makeUsage(input: number, output: number, totalTokens?: number, cacheRead = 0): Usage {
   return {
     input,
     output,
-    cacheRead: 0,
+    cacheRead,
     cacheWrite: 0,
-    totalTokens: totalTokens ?? input + output,
+    totalTokens: totalTokens ?? input + output + cacheRead,
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
   };
 }
@@ -177,13 +177,14 @@ test("GraphStore appends, replays via reduceGraph, tracks repeat signatures, and
     );
     assert.ok(proj.renderedPrompt.includes("untestedVariants: GET /status with X-Demo-Key"));
     assert.ok(proj.renderedPrompt.includes("rawObservation: HTTP/1.1 403 Forbidden"));
-    assert.ok(proj.renderedPrompt.includes("1.3s"));
+    assert.ok(proj.renderedPrompt.includes("attempts: 1 (bashTime=1.3s, timeouts=0, repeats=0)"));
+    assert.ok(!proj.renderedPrompt.includes("curl -i http://localhost:8080/status"));
     assert.ok(proj.renderedPrompt.includes("bashCalls: 2/20 (remaining: 18)"));
     assert.ok(proj.renderedPrompt.includes("plan_step"));
     assert.ok(!proj.renderedPrompt.includes("read_graph_detail"));
     assert.ok(proj.renderedPrompt.indexOf("# Graph History") < proj.renderedPrompt.indexOf("# Budget"));
 
-    // Prefix stability check across rounds: appending s002/f002 and mutating budget keeps leading prefix identical.
+    // Prefix stability check across rounds: appending s002/f002 (with notable attempt) keeps leading prefix identical.
     await store.append({
       type: "step_planned",
       stepId: "s002",
@@ -210,7 +211,18 @@ test("GraphStore appends, replays via reduceGraph, tracks repeat signatures, and
       status: "completed",
       summary: "Confirmed 200",
       factIds: ["f002"],
-      attempts: [],
+      attempts: [
+        {
+          toolCallId: "tc2",
+          actionSignature: "bash:cafebabe00000000",
+          commandPreview: "curl -s http://localhost:8080/big",
+          exitCode: 0,
+          timedOut: false,
+          durationMs: 2400,
+          outputRef: "/workspace/.tool_outputs/s2.log",
+          repeat: false,
+        },
+      ],
     });
 
     const replayed2 = reduceGraph("run-1", store.getEvents());
@@ -222,6 +234,7 @@ test("GraphStore appends, replays via reduceGraph, tracks repeat signatures, and
     const stablePrefix = proj.renderedPrompt.slice(0, proj.renderedPrompt.indexOf("\n# Budget"));
     assert.ok(stablePrefix.length > 0);
     assert.ok(proj2.renderedPrompt.startsWith(stablePrefix));
+    assert.ok(proj2.renderedPrompt.includes("ref=/workspace/.tool_outputs/s2.log"));
     assert.ok(proj2.renderedPrompt.includes("stepsCompleted: 2, factsRecorded: 2"));
   } finally {
     await rm(dir, { recursive: true, force: true });
@@ -259,8 +272,16 @@ test("createDecideTools validates supportingFactIds for stop_task(achieved)", as
   assert.equal(decisions.length, 2);
 });
 
-test("DefaultBudgetTracker enforces deterministic bash-call budget and optional token safety cap", () => {
-  // Without maxTotalTokens, large token counts do not trigger stop.
+test("DefaultBudgetTracker enforces deterministic bash-call budget and optional caps", () => {
+  // Without maxTotalTokens, maxTotalBashCalls, or maxOuterRounds, large usage/rounds do not trigger stop.
+  const wallOnly = new DefaultBudgetTracker({ maxWallTimeSec: 900 });
+  wallOnly.recordUsage(makeUsage(500_000, 500_000));
+  for (let i = 0; i < 50; i += 1) wallOnly.recordOuterRound();
+  assert.equal(wallOnly.isOuterRoundLimitReached(), false);
+  assert.equal(wallOnly.isBashBudgetExceeded(), false);
+  assert.equal(wallOnly.isHardSafetyExceeded(), false);
+  assert.equal(wallOnly.isExceeded(), false);
+
   const bashOnly = new DefaultBudgetTracker({ maxTotalBashCalls: 2, maxOuterRounds: 5 });
   bashOnly.recordUsage(makeUsage(500_000, 500_000));
   assert.equal(bashOnly.isHardSafetyExceeded(), false);
@@ -282,6 +303,23 @@ test("DefaultBudgetTracker enforces deterministic bash-call budget and optional 
   assert.equal(withCap.isExceeded(), true);
   withCap.recordUsage(makeUsage(600, 450));
   assert.equal(withCap.isHardSafetyExceeded(), true);
+});
+
+test("normalizeTaskConfig accepts minimal config without maxOuterRounds or maxTotalBashCalls", () => {
+  const normalized = normalizeTaskConfig({
+    taskId: "min-task",
+    objective: "Check endpoint",
+    target: { name: "demo", endpoints: ["http://127.0.0.1:8080"] },
+    sandbox: { image: "drink-kali-slim:latest" },
+    budget: {},
+  });
+  assert.equal(normalized.budget.maxWallTimeSec, 900);
+  assert.equal(normalized.budget.stepBashBudget, 15);
+  assert.equal(normalized.budget.maxTotalBashCalls, undefined);
+  assert.equal(normalized.budget.maxOuterRounds, undefined);
+  assert.equal(normalized.budget.maxTotalTokens, undefined);
+  assert.equal(normalized.budget.maxBaselineTurns, 500);
+  assert.equal(normalized.budget.maxStepTurns, 25);
 });
 
 test("resolveModelProfile resolves builtin, keyless custom, and fails fast on missing apiKeyEnv", () => {
@@ -464,7 +502,7 @@ test("computeRunMetrics computes all 5 structural comparison signals accurately"
       turnIndex: 1,
       request: { systemPromptChars: 100, contextMessageCount: 2, contextChars: 350, toolNames: ["plan_step", "stop_task"] },
       response: { stopReason: "toolUse", textChars: 0, thinkingChars: 0, toolCallCount: 1, toolCallNames: ["stop_task"] },
-      usage: makeUsage(140, 60),
+      usage: makeUsage(40, 60, undefined, 100),
       cumulativeTotalTokens: 600,
       latencyMs: 10,
     },
@@ -487,15 +525,16 @@ test("computeRunMetrics computes all 5 structural comparison signals accurately"
   ]);
 
   assert.equal(metrics.totalTokens, 600);
-  assert.equal(metrics.totalInputTokens, 440);
+  assert.equal(metrics.totalInputTokens, 340);
   assert.equal(metrics.totalOutputTokens, 160);
-  assert.equal(metrics.totalCacheReadTokens, 0);
-  assert.equal(metrics.totalUncachedTokens, 600);
+  assert.equal(metrics.totalCacheReadTokens, 100);
+  assert.equal(metrics.totalUncachedTokens, 500);
   assert.equal(metrics.decideTokens, 350);
   assert.equal(metrics.tokensBeforeFirstValidFact, 400);
   assert.equal(metrics.factSubmitAcceptRate, 0.5);
   assert.equal(metrics.factConditionCompleteRate, 1);
   assert.equal(metrics.longOutputCount, 1);
+  // Prompt tokens: (40 + 100) - (100 + 0) = 40 (would be -60 if cacheRead were ignored).
   assert.equal(metrics.postLongOutputContextDeltas[0]?.deltaInputTokens, 40);
   assert.equal(metrics.postLongOutputContextDeltas[0]?.deltaContextChars, 150);
   assert.equal(metrics.actionRepeatRate, 0.5);

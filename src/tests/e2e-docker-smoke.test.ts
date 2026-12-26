@@ -455,6 +455,7 @@ test("Docker E2E smoke: V1 and bare pi baseline produce aligned trace schema, gr
     assert.ok(inspectOut.stdout.includes("Drink Run Inspect"));
     assert.ok(inspectOut.stdout.includes("factConditionCompleteRate (graph): 100.0%"));
     assert.ok(inspectOut.stdout.includes("tokenBreakdown:"));
+    assert.ok(inspectOut.stdout.includes("postLongOutput dPromptTokens:"));
 
     const baseInspectOut = await execFileAsync(process.execPath, [
       join(process.cwd(), "dist", "cli.js"),
@@ -471,10 +472,14 @@ test("Docker E2E smoke: V1 and bare pi baseline produce aligned trace schema, gr
       baseRes.runDir,
     ]);
     assert.ok(compareOut.stdout.includes("Drink A/B Structural Comparison"));
+    assert.ok(compareOut.stdout.includes("stopReason (outcome)"));
     assert.ok(compareOut.stdout.includes("decideLlmCalls"));
     assert.ok(compareOut.stdout.includes("executeOrBaseLlmCalls"));
     assert.ok(compareOut.stdout.includes("uncachedTokens"));
+    assert.ok(compareOut.stdout.includes("dPromptTokens"));
+    assert.ok(compareOut.stdout.includes("bashCallsPerMin"));
     assert.ok(compareOut.stdout.includes("structural difference"));
+    assert.ok(compareOut.stdout.includes("wall-clock throughput"));
   } finally {
     delete process.env.DRINK_HOST_ONLY_VAR;
     server.close();

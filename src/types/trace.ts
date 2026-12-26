@@ -21,7 +21,7 @@ export interface TraceRunStartEvent extends TraceEventBase {
   modelId: string;
   budget: {
     maxTotalBashCalls?: number;
-    maxOuterRounds: number;
+    maxOuterRounds?: number;
     stepBashBudget?: number;
     stepWrapUpGrace?: number;
     maxStepTurns?: number;
@@ -151,9 +151,11 @@ export interface RunMetrics {
   /** Number of bash calls that triggered long-output truncation. */
   longOutputCount: number;
   /**
-   * Context size deltas measured right after each truncated bash output:
-   * - V1: next Decide turn's input tokens / contextChars minus previous Decide turn's values.
-   * - Baseline: next baseline turn's input tokens / contextChars minus the turn that ran bash.
+   * Context size deltas measured right after each truncated bash output.
+   * Note: `deltaInputTokens` measures full prompt token delta (`input + cacheRead + cacheWrite`),
+   * keeping the JSON key name for backward compatibility.
+   * - V1: next Decide turn's prompt tokens / contextChars minus previous Decide turn's values.
+   * - Baseline: next baseline turn's prompt tokens / contextChars minus the turn that ran bash.
    */
   postLongOutputContextDeltas: Array<{
     toolCallId: string;

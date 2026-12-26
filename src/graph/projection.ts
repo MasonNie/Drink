@@ -51,8 +51,19 @@ export function projectGraphForDecide(
       lines.push(`  - summary: ${step.summary}`);
     }
     if (step.attempts.length > 0) {
-      lines.push(`  - attempts (${step.attempts.length}):`);
-      for (const attempt of step.attempts.slice(-8)) {
+      let totalBashMs = 0;
+      let timeouts = 0;
+      let repeats = 0;
+      for (const attempt of step.attempts) {
+        totalBashMs += attempt.durationMs ?? 0;
+        if (attempt.timedOut) timeouts += 1;
+        if (attempt.repeat) repeats += 1;
+      }
+      lines.push(
+        `  - attempts: ${step.attempts.length} (bashTime=${formatDuration(totalBashMs)}, timeouts=${timeouts}, repeats=${repeats})`,
+      );
+      for (const attempt of step.attempts) {
+        if (!attempt.timedOut && !attempt.repeat && attempt.outputRef === undefined) continue;
         const exitStr = attempt.timedOut
           ? "TIMEOUT"
           : attempt.exitCode === null
@@ -62,9 +73,6 @@ export function projectGraphForDecide(
         const refStr = attempt.outputRef ? ` ref=${attempt.outputRef}` : "";
         const repStr = attempt.repeat ? " [repeat]" : "";
         lines.push(`    * (exit=${exitStr}${durStr}${repStr}${refStr}) ${attempt.commandPreview}`);
-      }
-      if (step.attempts.length > 8) {
-        lines.push(`    * (... ${step.attempts.length - 8} earlier attempts omitted)`);
       }
     }
     for (const factId of step.factIds) {
@@ -96,13 +104,17 @@ export function projectGraphForDecide(
     }
   }
 
-  const remainingRounds = Math.max(0, budgetConfig.maxOuterRounds - budget.outerRounds);
   const elapsedSec = Math.round(budget.elapsedMs / 1000);
   lines.push("");
   lines.push("# Budget");
-  lines.push(
-    `- outerRounds: ${budget.outerRounds}/${budgetConfig.maxOuterRounds} (remaining: ${remainingRounds})`,
-  );
+  if (budgetConfig.maxOuterRounds && budgetConfig.maxOuterRounds > 0) {
+    const remainingRounds = Math.max(0, budgetConfig.maxOuterRounds - budget.outerRounds);
+    lines.push(
+      `- outerRounds: ${budget.outerRounds}/${budgetConfig.maxOuterRounds} (remaining: ${remainingRounds})`,
+    );
+  } else {
+    lines.push(`- outerRounds: ${budget.outerRounds}`);
+  }
   lines.push(`- stepsCompleted: ${state.stepOrder.length}, factsRecorded: ${state.factOrder.length}`);
   if (budgetConfig.maxTotalBashCalls && budgetConfig.maxTotalBashCalls > 0) {
     const remainingBash = Math.max(0, budgetConfig.maxTotalBashCalls - budget.totalBashCalls);

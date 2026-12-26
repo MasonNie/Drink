@@ -23,7 +23,7 @@ function buildExecuteSystemPrompt(stepBashBudget: number, stepWrapUpGrace: numbe
     "You complete ONE assigned Step inside an isolated Docker container via `bash` (cwd: /workspace).",
     "The FGS graph is READ-ONLY (`query_graph`). Record verified observations via `submit_fact`; the outer loop persists accepted Facts after this step finishes.",
     "Guidelines:",
-    "1. Keep each Step bounded: as soon as you have a confirmed incremental finding OR a confirmed blocker (e.g., rate limiting, lockout, or unreachable dependency), call `submit_fact` with `finishStep: true` immediately; do not idle-wait (e.g., long `sleep`) inside `bash`. Leave follow-up branches to Decide.",
+    "1. Keep each Step bounded: as soon as you have a confirmed incremental finding OR a confirmed blocker, call `submit_fact` with `finishStep: true` immediately; do not idle-wait inside `bash`. Leave follow-up branches to Decide.",
     `2. Step exploration budget: ${stepBashBudget} \`bash\` calls. When this budget is reached, the loop enters a read-only CONCLUDE phase (${stepWrapUpGrace} grace turn(s)) with only \`submit_fact\` available so your findings are never lost.`,
     "3. If `bash` truncates long output, read the spilled file at `/workspace/.tool_outputs/...` with targeted `sed`/`grep`/`head`/`tail` commands.",
     "4. Keep `claim` and `rawObservation` concise and incremental — record only new observations from this step and reference `/workspace` files instead of repeating earlier facts or large blobs.",
@@ -112,8 +112,8 @@ function buildExecuteUserPrompt(
  * `stepWrapUpGrace` turns so confirmed evidence is committed back to `graph.jsonl`.
  */
 export async function runExecute(opts: RunExecuteOptions): Promise<ExecuteOutcome> {
-  const maxStepTurns = opts.budgetConfig.maxStepTurns ?? 20;
   const stepBashBudget = opts.budgetConfig.stepBashBudget ?? 15;
+  const maxStepTurns = opts.budgetConfig.maxStepTurns ?? Math.max(stepBashBudget + 10, 25);
   const stepWrapUpGrace = opts.budgetConfig.stepWrapUpGrace ?? 2;
 
   const stagedFacts: ConditionalFactInput[] = [];
@@ -176,8 +176,12 @@ export async function runExecute(opts: RunExecuteOptions): Promise<ExecuteOutcom
       }
       return undefined;
     },
-    onTurnComplete: ({ turnsUsed, turnToolCalls }) => {
-      if (opts.budget.isHardSafetyExceeded()) {
+    onTurnComplete: ({ turnsUsed, turnToolCalls, lastAssistantMessage }) => {
+      if (
+        opts.budget.isHardSafetyExceeded() ||
+        lastAssistantMessage?.stopReason === "error" ||
+        lastAssistantMessage?.stopReason === "aborted"
+      ) {
         return "end";
       }
 

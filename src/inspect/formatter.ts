@@ -54,7 +54,7 @@ export function formatInspectReport(
     `- submitFactAcceptRate: ${pct(metrics.factSubmitAcceptRate)} (${metrics.submitFactAccepted}/${metrics.submitFactAttempts})`,
     `- factConditionCompleteRate (graph): ${pct(metrics.factConditionCompleteRate)}`,
     `- longOutputTruncations: ${metrics.longOutputCount}`,
-    `- postLongOutput dInputTokens: ${avgDelta(metrics.postLongOutputContextDeltas.map((d) => d.deltaInputTokens))}`,
+    `- postLongOutput dPromptTokens: ${avgDelta(metrics.postLongOutputContextDeltas.map((d) => d.deltaInputTokens))}`,
     `- postLongOutput dContextChars: ${avgDelta(metrics.postLongOutputContextDeltas.map((d) => d.deltaContextChars))}`,
     `- actionRepeatRate (bash): ${pct(metrics.actionRepeatRate)} (${metrics.repeatBashCalls}/${metrics.totalBashCalls})`,
     `- wallTimeMs: ${metrics.wallTimeMs}`,
@@ -93,11 +93,23 @@ export function formatInspectReport(
   return lines.join("\n");
 }
 
+function formatStopStatus(end?: TraceRunEndEvent): string {
+  if (!end) return "unknown";
+  return end.outcome ? `${end.stopReason} (${end.outcome})` : end.stopReason;
+}
+
+function formatCallsPerMin(bashCalls: number, wallTimeMs: number): string {
+  if (wallTimeMs <= 0 || bashCalls <= 0) return "n/a";
+  return `${(bashCalls / (wallTimeMs / 60_000)).toFixed(1)}/min`;
+}
+
 export function formatCompareReport(
   v1Label: string,
   v1Metrics: RunMetrics,
   baseLabel: string,
   baseMetrics: RunMetrics,
+  v1End?: TraceRunEndEvent,
+  baseEnd?: TraceRunEndEvent,
 ): string {
   const row = (name: string, a: string, b: string) =>
     `| ${name.padEnd(34)} | ${a.padEnd(20)} | ${b.padEnd(20)} |`;
@@ -109,6 +121,7 @@ export function formatCompareReport(
     "",
     row("Metric", "V1 (FGS Dual-Mode)", "Bare pi Baseline"),
     `| ${"-".repeat(34)} | ${"-".repeat(20)} | ${"-".repeat(20)} |`,
+    row("stopReason (outcome)", formatStopStatus(v1End), formatStopStatus(baseEnd)),
     row("totalLlmCalls", String(v1Metrics.totalLlmCalls), String(baseMetrics.totalLlmCalls)),
     row("decideLlmCalls", String(v1Metrics.decideLlmCalls), String(baseMetrics.decideLlmCalls)),
     row("executeOrBaseLlmCalls", String(v1Metrics.executeLlmCalls), String(baseMetrics.baselineLlmCalls)),
@@ -121,7 +134,7 @@ export function formatCompareReport(
     row("factConditionCompleteRate", pct(v1Metrics.factConditionCompleteRate), pct(baseMetrics.factConditionCompleteRate)),
     row("longOutputTruncations", String(v1Metrics.longOutputCount), String(baseMetrics.longOutputCount)),
     row(
-      "postLongOut avg dInputTokens",
+      "postLongOut avg dPromptTokens",
       avgDelta(v1Metrics.postLongOutputContextDeltas.map((d) => d.deltaInputTokens)),
       avgDelta(baseMetrics.postLongOutputContextDeltas.map((d) => d.deltaInputTokens)),
     ),
@@ -131,10 +144,16 @@ export function formatCompareReport(
       avgDelta(baseMetrics.postLongOutputContextDeltas.map((d) => d.deltaContextChars)),
     ),
     row("bashCalls (repeat/total)", `${v1Metrics.repeatBashCalls}/${v1Metrics.totalBashCalls}`, `${baseMetrics.repeatBashCalls}/${baseMetrics.totalBashCalls}`),
+    row(
+      "bashCallsPerMin",
+      formatCallsPerMin(v1Metrics.totalBashCalls, v1Metrics.wallTimeMs),
+      formatCallsPerMin(baseMetrics.totalBashCalls, baseMetrics.wallTimeMs),
+    ),
     row("actionRepeatRate", pct(v1Metrics.actionRepeatRate), pct(baseMetrics.actionRepeatRate)),
     row("wallTimeMs", String(v1Metrics.wallTimeMs), String(baseMetrics.wallTimeMs)),
     "",
     "Note on actionRepeatRate: V1 compares against all persisted prior attempts across reset Execute Steps in graph.jsonl; bare pi baseline compares only against its single continuous session memory. Treat this as a structural difference between the two architectures, not a bug.",
+    "Note on wall-clock throughput: When stopping on maxWallTimeSec alone, V1's Decide/Conclude transitions and cache behavior can yield a different bashCalls total than baseline in the same window. Read stopReason together with bashCalls (repeat/total) and bashCallsPerMin; set optional maxTotalBashCalls in task.json to hold interaction count constant.",
   ];
 
   return lines.join("\n");

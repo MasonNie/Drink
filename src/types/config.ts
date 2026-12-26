@@ -63,27 +63,27 @@ export interface SandboxConfig {
 
 /** Hard stop budgets for both V1 outer loop and bare pi baseline. */
 export interface BudgetConfig {
+  /** Primary global wall-clock limit in seconds shared by V1 and baseline (default: 900). */
+  maxWallTimeSec?: number;
+  /** V1 per-step bash call cadence before entering the read-only Conclude phase (default: 15). */
+  stepBashBudget?: number;
   /**
-   * Primary deterministic work budget shared by V1 and bare pi baseline (default: 80).
-   * Unlike raw token counts, bash call counts do not drift with thinking level or KV-cache reuse.
+   * Optional fixed total bash-call cap for equal-interaction-count A/B comparisons.
+   * Omitted = no bash-call-based global stop.
    */
   maxTotalBashCalls?: number;
-  /** Maximum V1 outer Decide->Execute rounds (default: 12). */
-  maxOuterRounds: number;
-  /** V1 per-step bash call exploration budget before entering Conclude phase (default: 8). */
-  stepBashBudget?: number;
-  /** V1 Conclude phase grace turns with only `submit_fact` enabled (default: 2). */
-  stepWrapUpGrace?: number;
-  /** Maximum LLM turns inside a single V1 Decide call (default: 3). */
-  maxDecideTurns?: number;
-  /** Maximum exploration LLM turns inside a single V1 Execute step (default: 15). */
-  maxStepTurns?: number;
-  /** Maximum LLM turns for a bare pi baseline single-loop run (default: max(40, maxTotalBashCalls + 20)). */
-  maxBaselineTurns?: number;
-  /** Maximum wall-clock duration in seconds for the entire run (default: 900). */
-  maxWallTimeSec?: number;
+  /** Optional V1 outer Decide->Execute round cap (omitted = unlimited, bounded by maxWallTimeSec). */
+  maxOuterRounds?: number;
   /** Optional gross safety cap on cumulative LLM tokens (omitted = no token-based hard stop). */
   maxTotalTokens?: number;
+  /** Internal override: V1 Conclude grace turns with only `submit_fact` enabled (default: 2). */
+  stepWrapUpGrace?: number;
+  /** Internal override: max LLM turns inside a single V1 Decide call (default: 3). */
+  maxDecideTurns?: number;
+  /** Internal override: max exploration turns per V1 Execute step (default: max(stepBashBudget + 10, 25)). */
+  maxStepTurns?: number;
+  /** Internal override: safety turn cap for bare pi baseline (default: 500, or max(40, maxTotalBashCalls + 20) when capped). */
+  maxBaselineTurns?: number;
 }
 
 /** External target description injected via task.json (never hardcoded in Drink). */
@@ -170,21 +170,6 @@ export interface ResolvedModelConfig {
   temperature?: number;
   maxTokens?: number;
   timeoutMs?: number;
-}
-
-/** CLI / programmatic run options. */
-export interface RunOptions {
-  arch: RunArchitecture;
-  taskPath: string;
-  modelProfilePath: string;
-  /** Parent directory where `runs/<run_id>/` will be created (default: "./runs"). */
-  runsDir?: string;
-  /** Optional explicit runId; auto-generated if omitted. */
-  runId?: string;
-  /** Override sandbox keepContainer flag for debugging. */
-  keepContainer?: boolean;
-  /** Allow replacing an existing run directory that already contains trace/graph logs. */
-  overwrite?: boolean;
 }
 
 /**

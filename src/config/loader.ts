@@ -56,22 +56,13 @@ export const DEFAULT_SANDBOX_CONFIG: Required<
 export const DEFAULT_BUDGET_CONFIG: Required<
   Pick<
     BudgetConfig,
-    | "maxTotalBashCalls"
-    | "maxOuterRounds"
-    | "stepBashBudget"
-    | "stepWrapUpGrace"
-    | "maxDecideTurns"
-    | "maxStepTurns"
-    | "maxWallTimeSec"
+    "maxWallTimeSec" | "stepBashBudget" | "stepWrapUpGrace" | "maxDecideTurns"
   >
 > = {
-  maxTotalBashCalls: 80,
-  maxOuterRounds: 12,
+  maxWallTimeSec: 900,
   stepBashBudget: 15,
   stepWrapUpGrace: 2,
   maxDecideTurns: 3,
-  maxStepTurns: 20,
-  maxWallTimeSec: 900,
 };
 
 export function normalizeTruncationConfig(
@@ -105,23 +96,31 @@ export function normalizeTaskConfig(raw: TaskConfig): TaskConfig {
   if (!Array.isArray(raw.target.endpoints) || raw.target.endpoints.length === 0) {
     throw new Error("Invalid task config: target.endpoints must be a non-empty string array");
   }
-  if (!raw.budget || typeof raw.budget !== "object") {
-    throw new Error("Invalid task config: budget is required");
+  const rawBudget: BudgetConfig = raw.budget ?? {};
+  if (typeof rawBudget !== "object") {
+    throw new Error("Invalid task config: budget must be an object when specified");
   }
-  if (raw.budget.maxTotalTokens !== undefined && (typeof raw.budget.maxTotalTokens !== "number" || raw.budget.maxTotalTokens <= 0)) {
-    throw new Error("Invalid task config: budget.maxTotalTokens must be > 0 when specified");
+  const positiveOptionalFields: Array<keyof BudgetConfig> = [
+    "maxWallTimeSec",
+    "maxTotalBashCalls",
+    "maxOuterRounds",
+    "maxTotalTokens",
+    "stepBashBudget",
+    "maxDecideTurns",
+    "maxStepTurns",
+    "maxBaselineTurns",
+  ];
+  for (const field of positiveOptionalFields) {
+    const val = rawBudget[field];
+    if (val !== undefined && (typeof val !== "number" || val <= 0)) {
+      throw new Error(`Invalid task config: budget.${field} must be > 0 when specified`);
+    }
   }
-  if (raw.budget.maxTotalBashCalls !== undefined && (typeof raw.budget.maxTotalBashCalls !== "number" || raw.budget.maxTotalBashCalls <= 0)) {
-    throw new Error("Invalid task config: budget.maxTotalBashCalls must be > 0 when specified");
-  }
-  if (raw.budget.stepBashBudget !== undefined && (typeof raw.budget.stepBashBudget !== "number" || raw.budget.stepBashBudget <= 0)) {
-    throw new Error("Invalid task config: budget.stepBashBudget must be > 0 when specified");
-  }
-  if (raw.budget.stepWrapUpGrace !== undefined && (typeof raw.budget.stepWrapUpGrace !== "number" || raw.budget.stepWrapUpGrace < 0)) {
+  if (
+    rawBudget.stepWrapUpGrace !== undefined &&
+    (typeof rawBudget.stepWrapUpGrace !== "number" || rawBudget.stepWrapUpGrace < 0)
+  ) {
     throw new Error("Invalid task config: budget.stepWrapUpGrace must be >= 0 when specified");
-  }
-  if (typeof raw.budget.maxOuterRounds !== "number" || raw.budget.maxOuterRounds <= 0) {
-    throw new Error("Invalid task config: budget.maxOuterRounds must be > 0");
   }
 
   const sandbox: SandboxConfig = {
@@ -134,16 +133,27 @@ export function normalizeTaskConfig(raw: TaskConfig): TaskConfig {
     throw new Error("Invalid task config: sandbox.attachContainer is required in attach mode");
   }
 
-  const maxTotalBashCalls = raw.budget.maxTotalBashCalls ?? DEFAULT_BUDGET_CONFIG.maxTotalBashCalls;
+  const stepBashBudget = rawBudget.stepBashBudget ?? DEFAULT_BUDGET_CONFIG.stepBashBudget;
   const budget: BudgetConfig = {
-    ...raw.budget,
-    maxTotalBashCalls,
-    stepBashBudget: raw.budget.stepBashBudget ?? DEFAULT_BUDGET_CONFIG.stepBashBudget,
-    stepWrapUpGrace: raw.budget.stepWrapUpGrace ?? DEFAULT_BUDGET_CONFIG.stepWrapUpGrace,
-    maxDecideTurns: raw.budget.maxDecideTurns ?? DEFAULT_BUDGET_CONFIG.maxDecideTurns,
-    maxStepTurns: raw.budget.maxStepTurns ?? DEFAULT_BUDGET_CONFIG.maxStepTurns,
-    maxBaselineTurns: raw.budget.maxBaselineTurns ?? Math.max(40, maxTotalBashCalls + 20),
-    maxWallTimeSec: raw.budget.maxWallTimeSec ?? DEFAULT_BUDGET_CONFIG.maxWallTimeSec,
+    maxWallTimeSec: rawBudget.maxWallTimeSec ?? DEFAULT_BUDGET_CONFIG.maxWallTimeSec,
+    stepBashBudget,
+    stepWrapUpGrace: rawBudget.stepWrapUpGrace ?? DEFAULT_BUDGET_CONFIG.stepWrapUpGrace,
+    maxDecideTurns: rawBudget.maxDecideTurns ?? DEFAULT_BUDGET_CONFIG.maxDecideTurns,
+    maxStepTurns: rawBudget.maxStepTurns ?? Math.max(stepBashBudget + 10, 25),
+    maxBaselineTurns:
+      rawBudget.maxBaselineTurns ??
+      (rawBudget.maxTotalBashCalls !== undefined
+        ? Math.max(40, rawBudget.maxTotalBashCalls + 20)
+        : 500),
+    ...(rawBudget.maxTotalBashCalls !== undefined
+      ? { maxTotalBashCalls: rawBudget.maxTotalBashCalls }
+      : {}),
+    ...(rawBudget.maxOuterRounds !== undefined
+      ? { maxOuterRounds: rawBudget.maxOuterRounds }
+      : {}),
+    ...(rawBudget.maxTotalTokens !== undefined
+      ? { maxTotalTokens: rawBudget.maxTotalTokens }
+      : {}),
   };
 
   return {

@@ -100,7 +100,9 @@ export async function runV1(
         ...(task.budget.maxTotalBashCalls !== undefined
           ? { maxTotalBashCalls: task.budget.maxTotalBashCalls }
           : {}),
-        maxOuterRounds: task.budget.maxOuterRounds,
+        ...(task.budget.maxOuterRounds !== undefined
+          ? { maxOuterRounds: task.budget.maxOuterRounds }
+          : {}),
         ...(task.budget.stepBashBudget !== undefined
           ? { stepBashBudget: task.budget.stepBashBudget }
           : {}),

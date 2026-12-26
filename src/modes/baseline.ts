@@ -94,7 +94,10 @@ export async function runBaseline(
   const trace = new TraceCollector(tracePath, runId, "baseline");
   const sessionSeenSignatures = new Map<string, string>();
   const maxBaselineTurns =
-    task.budget.maxBaselineTurns ?? Math.max(40, (task.budget.maxTotalBashCalls ?? 80) + 20);
+    task.budget.maxBaselineTurns ??
+    (task.budget.maxTotalBashCalls !== undefined
+      ? Math.max(40, task.budget.maxTotalBashCalls + 20)
+      : 500);
 
   let sandbox: SandboxExecutor | undefined;
   let stopReason: StopReasonKind = "decider_stop";
@@ -115,7 +118,9 @@ export async function runBaseline(
         ...(task.budget.maxTotalBashCalls !== undefined
           ? { maxTotalBashCalls: task.budget.maxTotalBashCalls }
           : {}),
-        maxOuterRounds: task.budget.maxOuterRounds,
+        ...(task.budget.maxOuterRounds !== undefined
+          ? { maxOuterRounds: task.budget.maxOuterRounds }
+          : {}),
         maxBaselineTurns,
         ...(task.budget.maxWallTimeSec !== undefined
           ? { maxWallTimeSec: task.budget.maxWallTimeSec }
