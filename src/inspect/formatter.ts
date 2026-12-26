@@ -1,0 +1,115 @@
+import type { GraphEvent } from "../types/graph.js";
+import type { RunMetrics, TraceEvent, TraceRunEndEvent, TraceRunStartEvent } from "../types/trace.js";
+
+function pct(ratio: number | null): string {
+  if (ratio === null) return "n/a";
+  return `${(ratio * 100).toFixed(1)}%`;
+}
+
+function numOrNa(v: number | null): string {
+  return v === null ? "n/a" : String(v);
+}
+
+function avgDelta(values: Array<number | null>): string {
+  const valid = values.filter((v): v is number => v !== null);
+  if (valid.length === 0) return "n/a";
+  const mean = valid.reduce((a, b) => a + b, 0) / valid.length;
+  return `${mean >= 0 ? "+" : ""}${mean.toFixed(1)} (n=${valid.length})`;
+}
+
+export function formatInspectReport(
+  runDir: string,
+  traceEvents: readonly TraceEvent[],
+  metrics: RunMetrics,
+  graphEvents?: readonly GraphEvent[],
+): string {
+  const runStart = traceEvents.find((e): e is TraceRunStartEvent => e.type === "run_start");
+  const runEnd = [...traceEvents].reverse().find((e): e is TraceRunEndEvent => e.type === "run_end");
+  const stopEv = graphEvents ? [...graphEvents].reverse().find((g) => g.type === "stop") : undefined;
+  const facts = graphEvents ? graphEvents.filter((g) => g.type === "fact_recorded") : [];
+  const steps = graphEvents ? graphEvents.filter((g) => g.type === "step_completed") : [];
+
+  const lines: string[] = [
+    `# Drink Run Inspect`,
+    `- runDir: ${runDir}`,
+    `- runId: ${runStart?.runId ?? "unknown"}`,
+    `- arch: ${runStart?.arch ?? "unknown"}`,
+    `- taskId: ${runStart?.taskId ?? "unknown"}`,
+    `- model: ${runStart ? `${runStart.modelProfileId} (${runStart.provider}/${runStart.modelId})` : "unknown"}`,
+    `- stopReason: ${runEnd?.stopReason ?? stopEv?.reason ?? "missing"}`,
+    ...(runEnd?.outcome ? [`- outcome: ${runEnd.outcome}`] : []),
+    `- summary: ${runEnd?.summary ?? stopEv?.summary ?? "(none)"}`,
+    "",
+    `## Key Structural Metrics`,
+    `- totalLlmCalls: ${metrics.totalLlmCalls} (decide=${metrics.decideLlmCalls}, execute=${metrics.executeLlmCalls}, baseline=${metrics.baselineLlmCalls})`,
+    `- totalTokens: ${metrics.totalTokens} (decide=${metrics.decideTokens}, execute=${metrics.executeTokens}, baseline=${metrics.baselineTokens})`,
+    `- decideTokenRatio: ${pct(metrics.decideTokenRatio)}`,
+    `- totalCostUsd: $${metrics.totalCostUsd.toFixed(5)}`,
+    `- tokensBeforeFirstValidFact: ${numOrNa(metrics.tokensBeforeFirstValidFact)}`,
+    `- submitFactAcceptRate: ${pct(metrics.factSubmitAcceptRate)} (${metrics.submitFactAccepted}/${metrics.submitFactAttempts})`,
+    `- factConditionCompleteRate (graph): ${pct(metrics.factConditionCompleteRate)}`,
+    `- longOutputTruncations: ${metrics.longOutputCount}`,
+    `- postLongOutput dInputTokens: ${avgDelta(metrics.postLongOutputContextDeltas.map((d) => d.deltaInputTokens))}`,
+    `- postLongOutput dContextChars: ${avgDelta(metrics.postLongOutputContextDeltas.map((d) => d.deltaContextChars))}`,
+    `- actionRepeatRate (bash): ${pct(metrics.actionRepeatRate)} (${metrics.repeatBashCalls}/${metrics.totalBashCalls})`,
+    `- wallTimeMs: ${metrics.wallTimeMs}`,
+  ];
+
+  if (graphEvents) {
+    lines.push("", `## FGS Graph Summary`);
+    lines.push(`- events: ${graphEvents.length}, stepsCompleted: ${steps.length}, factsRecorded: ${facts.length}, hasStopEvent: ${stopEv !== undefined}`);
+    for (const f of facts) {
+      if (f.type !== "fact_recorded") continue;
+      lines.push(`  - [${f.factId}] ${f.claim}`);
+      lines.push(`    condition: ${f.condition}`);
+      lines.push(`    rawObservation: ${f.rawObservation}`);
+      lines.push(`    untestedVariants: ${f.untestedVariants.join(" | ")}`);
+    }
+  }
+
+  return lines.join("\n");
+}
+
+export function formatCompareReport(
+  v1Label: string,
+  v1Metrics: RunMetrics,
+  baseLabel: string,
+  baseMetrics: RunMetrics,
+): string {
+  const row = (name: string, a: string, b: string) =>
+    `| ${name.padEnd(34)} | ${a.padEnd(20)} | ${b.padEnd(20)} |`;
+
+  const lines: string[] = [
+    `# Drink A/B Structural Comparison`,
+    `- V1: ${v1Label}`,
+    `- Baseline: ${baseLabel}`,
+    "",
+    row("Metric", "V1 (FGS Dual-Mode)", "Bare pi Baseline"),
+    `| ${"-".repeat(34)} | ${"-".repeat(20)} | ${"-".repeat(20)} |`,
+    row("totalLlmCalls", String(v1Metrics.totalLlmCalls), String(baseMetrics.totalLlmCalls)),
+    row("decideLlmCalls", String(v1Metrics.decideLlmCalls), String(baseMetrics.baselineLlmCalls)),
+    row("totalTokens", String(v1Metrics.totalTokens), String(baseMetrics.totalTokens)),
+    row("decideTokenRatio", pct(v1Metrics.decideTokenRatio), pct(baseMetrics.decideTokenRatio)),
+    row("tokensBeforeFirstValidFact", numOrNa(v1Metrics.tokensBeforeFirstValidFact), numOrNa(baseMetrics.tokensBeforeFirstValidFact)),
+    row("factSubmitAcceptRate", pct(v1Metrics.factSubmitAcceptRate), pct(baseMetrics.factSubmitAcceptRate)),
+    row("factConditionCompleteRate", pct(v1Metrics.factConditionCompleteRate), pct(baseMetrics.factConditionCompleteRate)),
+    row("longOutputTruncations", String(v1Metrics.longOutputCount), String(baseMetrics.longOutputCount)),
+    row(
+      "postLongOut avg dInputTokens",
+      avgDelta(v1Metrics.postLongOutputContextDeltas.map((d) => d.deltaInputTokens)),
+      avgDelta(baseMetrics.postLongOutputContextDeltas.map((d) => d.deltaInputTokens)),
+    ),
+    row(
+      "postLongOut avg dContextChars",
+      avgDelta(v1Metrics.postLongOutputContextDeltas.map((d) => d.deltaContextChars)),
+      avgDelta(baseMetrics.postLongOutputContextDeltas.map((d) => d.deltaContextChars)),
+    ),
+    row("bashCalls (repeat/total)", `${v1Metrics.repeatBashCalls}/${v1Metrics.totalBashCalls}`, `${baseMetrics.repeatBashCalls}/${baseMetrics.totalBashCalls}`),
+    row("actionRepeatRate", pct(v1Metrics.actionRepeatRate), pct(baseMetrics.actionRepeatRate)),
+    row("wallTimeMs", String(v1Metrics.wallTimeMs), String(baseMetrics.wallTimeMs)),
+    "",
+    "Note on actionRepeatRate: V1 compares against all persisted prior attempts across reset Execute Steps in graph.jsonl; bare pi baseline compares only against its single continuous session memory. Treat this as a structural difference between the two architectures, not a bug.",
+  ];
+
+  return lines.join("\n");
+}

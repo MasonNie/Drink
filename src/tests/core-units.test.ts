@@ -1,0 +1,378 @@
+import assert from "node:assert/strict";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import type { Usage } from "@earendil-works/pi-ai";
+import { resolveModelProfile } from "../config/loader.js";
+import { DefaultBudgetTracker } from "../core/budget.js";
+import { projectGraphForDecide } from "../graph/projection.js";
+import { computeBashSignature, normalizeBashCommand } from "../graph/signature.js";
+import { GraphStore, reduceGraph } from "../graph/store.js";
+import { computeRunMetrics } from "../inspect/metrics.js";
+import { truncateAndSpillOutput } from "../sandbox/truncation.js";
+import { validateConditionalFact } from "../tools/submit-fact.js";
+import type { TraceEvent } from "../types/trace.js";
+
+function makeUsage(input: number, output: number, totalTokens?: number): Usage {
+  return {
+    input,
+    output,
+    cacheRead: 0,
+    cacheWrite: 0,
+    totalTokens: totalTokens ?? input + output,
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+  };
+}
+
+test("validateConditionalFact accepts substantive 3-field Fact and rejects missing or placeholders", () => {
+  const good = validateConditionalFact({
+    claim: "GET /status returns 403 without header",
+    condition: "GET /status without X-Demo-Key header",
+    rawObservation: "HTTP/1.1 403 Forbidden; body='missing key'",
+    untestedVariants: ["GET /status with X-Demo-Key", "POST /status"],
+    evidenceRefs: ["/workspace/.tool_outputs/0001_c1.log"],
+  });
+  assert.equal(good.ok, true);
+  if (good.ok) assert.equal(good.value.untestedVariants.length, 2);
+
+  assert.equal(validateConditionalFact({ claim: "403 on status" }).ok, false);
+  assert.equal(
+    validateConditionalFact({
+      claim: "GET /status returns 403",
+      condition: "none",
+      rawObservation: "403 Forbidden",
+      untestedVariants: ["with header"],
+    }).ok,
+    false,
+  );
+  assert.equal(
+    validateConditionalFact({
+      claim: "GET /status returns 403",
+      condition: "GET /status default",
+      rawObservation: "HTTP/1.1 403 Forbidden",
+      untestedVariants: [],
+    }).ok,
+    false,
+  );
+  assert.equal(
+    validateConditionalFact({
+      claim: "GET /status returns 403",
+      condition: "GET /status default",
+      rawObservation: "HTTP/1.1 403 Forbidden",
+      untestedVariants: ["n/a", "无"],
+    }).ok,
+    false,
+  );
+});
+
+test("truncateAndSpillOutput leaves short output untouched and spills long or huge single-line output", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "drink-trunc-"));
+  try {
+    const shortRes = await truncateAndSpillOutput("line1\nline2\n", {
+      hostWorkspaceDir: dir,
+      containerWorkspaceDir: "/workspace",
+      fileBasename: "short.log",
+    });
+    assert.equal(shortRes.meta.truncated, false);
+    assert.equal(shortRes.displayText, "line1\nline2\n");
+
+    const manyLines = Array.from({ length: 200 }, (_, i) => `row-${i + 1}: item`).join("\n") + "\n";
+    const manyRes = await truncateAndSpillOutput(manyLines, {
+      hostWorkspaceDir: dir,
+      containerWorkspaceDir: "/workspace",
+      fileBasename: "many.log",
+    });
+    assert.equal(manyRes.meta.truncated, true);
+    assert.equal(manyRes.meta.rawLines, 200);
+    assert.equal(manyRes.meta.outputRef, "/workspace/.tool_outputs/many.log");
+    assert.ok(manyRes.displayText.includes("row-1: item"));
+    assert.ok(manyRes.displayText.includes("row-200: item"));
+    assert.ok(manyRes.displayText.includes("100 lines omitted"));
+    assert.equal(await readFile(join(dir, ".tool_outputs", "many.log"), "utf8"), manyLines);
+
+    const hugeLine = "A".repeat(40_000);
+    const byteRes = await truncateAndSpillOutput(hugeLine, {
+      config: { maxBytes: 4096, maxLines: 120, headLines: 50, tailLines: 50, enabled: true },
+      hostWorkspaceDir: dir,
+      containerWorkspaceDir: "/workspace",
+      fileBasename: "huge.log",
+    });
+    assert.equal(byteRes.meta.truncated, true);
+    assert.ok(Buffer.byteLength(byteRes.displayText, "utf8") <= 4096);
+    assert.ok(byteRes.displayText.includes("/workspace/.tool_outputs/huge.log"));
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("computeBashSignature normalizes whitespace and comments while preserving shebang", () => {
+  const a = computeBashSignature("  # check status\n  curl   -s  http://example/status \n");
+  const b = computeBashSignature("curl -s http://example/status");
+  assert.equal(a, b);
+  assert.ok(a.startsWith("bash:"));
+  assert.ok(normalizeBashCommand("#!/bin/sh\necho hi").startsWith("#!/bin/sh"));
+});
+
+test("GraphStore appends, replays via reduceGraph, tracks repeat signatures, and projects for Decide", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "drink-graph-"));
+  try {
+    const store = new GraphStore(join(dir, "graph.jsonl"), "run-1");
+    await store.append({
+      type: "goal_init",
+      goalId: "g001",
+      taskId: "t1",
+      objective: "Inspect demo endpoint",
+      target: { name: "demo", endpoints: ["http://localhost:8080"] },
+    });
+    await store.append({
+      type: "step_planned",
+      stepId: "s001",
+      goalId: "g001",
+      outerRound: 1,
+      objective: "Check /status",
+      hypothesis: "Observe response code",
+      basedOnFactIds: [],
+    });
+    await store.append({
+      type: "fact_recorded",
+      factId: "f001",
+      stepId: "s001",
+      outerRound: 1,
+      claim: "GET /status returns 403",
+      condition: "GET /status without header",
+      rawObservation: "HTTP/1.1 403 Forbidden",
+      untestedVariants: ["GET /status with X-Demo-Key"],
+    });
+    await store.append({
+      type: "step_completed",
+      stepId: "s001",
+      outerRound: 1,
+      status: "completed",
+      summary: "Confirmed 403",
+      factIds: ["f001"],
+      attempts: [
+        {
+          toolCallId: "tc1",
+          actionSignature: "bash:deadbeef00000000",
+          commandPreview: "curl -i http://localhost:8080/status",
+          exitCode: 0,
+          timedOut: false,
+          repeat: false,
+        },
+      ],
+    });
+
+    const replayed = reduceGraph("run-1", store.getEvents());
+    assert.equal(replayed.factOrder.length, 1);
+    assert.equal(replayed.seenActionSignatures["bash:deadbeef00000000"], "s001");
+    assert.equal(store.asReadOnlyView().hasSeenSignature("bash:deadbeef00000000"), "s001");
+
+    const proj = projectGraphForDecide(
+      replayed,
+      { startedAtMs: 0, elapsedMs: 1200, outerRounds: 1, totalTokens: 500, exceeded: false },
+      { maxTotalTokens: 10000, maxOuterRounds: 5 },
+    );
+    assert.ok(proj.renderedPrompt.includes("untestedVariants: GET /status with X-Demo-Key"));
+    assert.ok(proj.renderedPrompt.includes("rawObservation: HTTP/1.1 403 Forbidden"));
+    assert.ok(proj.renderedPrompt.includes("plan_step"));
+    assert.ok(!proj.renderedPrompt.includes("read_graph_detail"));
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("DefaultBudgetTracker separates outer round cap from token/time limit", () => {
+  const tracker = new DefaultBudgetTracker({ maxTotalTokens: 1000, maxOuterRounds: 2 });
+  tracker.recordOuterRound();
+  tracker.recordOuterRound();
+  assert.equal(tracker.isOuterRoundLimitReached(), true);
+  assert.equal(tracker.isTokenOrTimeExceeded(), false);
+  assert.equal(tracker.isExceeded(), true);
+  tracker.recordUsage(makeUsage(600, 450));
+  assert.equal(tracker.isTokenOrTimeExceeded(), true);
+});
+
+test("resolveModelProfile resolves builtin and custom profiles without code changes", () => {
+  process.env.TEST_CUSTOM_KEY = "dummy-test-key";
+  try {
+    const builtin = resolveModelProfile({
+      profileId: "ds-builtin",
+      mode: "builtin",
+      provider: "deepseek",
+      modelId: "deepseek-flash",
+      apiKeyEnv: "TEST_CUSTOM_KEY",
+    });
+    assert.equal(builtin.model.provider, "deepseek");
+    assert.equal(builtin.apiKey, "dummy-test-key");
+
+    const custom = resolveModelProfile({
+      profileId: "custom-oai",
+      mode: "custom",
+      provider: "my-relay",
+      modelId: "custom-model-1",
+      api: "openai-completions",
+      baseUrl: "https://relay.example.com/v1",
+      apiKeyEnv: "TEST_CUSTOM_KEY",
+      contextWindow: 64000,
+      maxTokens: 2048,
+    });
+    assert.equal(custom.model.provider, "my-relay");
+    assert.equal(custom.models.getModel("my-relay", "custom-model-1")?.baseUrl, "https://relay.example.com/v1");
+  } finally {
+    delete process.env.TEST_CUSTOM_KEY;
+  }
+});
+
+test("computeRunMetrics computes all 5 structural comparison signals accurately", () => {
+  const events: TraceEvent[] = [
+    {
+      seq: 1,
+      ts: "2026-12-25T10:00:00.000Z",
+      runId: "r1",
+      arch: "v1",
+      type: "llm_call",
+      mode: "decide",
+      outerRound: 1,
+      turnIndex: 1,
+      request: { systemPromptChars: 100, contextMessageCount: 2, contextChars: 200, toolNames: ["plan_step", "stop_task"] },
+      response: { stopReason: "toolUse", textChars: 0, thinkingChars: 0, toolCallCount: 1, toolCallNames: ["plan_step"] },
+      usage: makeUsage(100, 50),
+      cumulativeTotalTokens: 150,
+      latencyMs: 10,
+    },
+    {
+      seq: 2,
+      ts: "2026-12-25T10:00:01.000Z",
+      runId: "r1",
+      arch: "v1",
+      type: "llm_call",
+      mode: "execute",
+      outerRound: 1,
+      stepId: "s001",
+      turnIndex: 1,
+      request: { systemPromptChars: 100, contextMessageCount: 2, contextChars: 300, toolNames: ["bash", "query_graph", "submit_fact"] },
+      response: { stopReason: "toolUse", textChars: 0, thinkingChars: 0, toolCallCount: 1, toolCallNames: ["bash"] },
+      usage: makeUsage(200, 50),
+      cumulativeTotalTokens: 400,
+      latencyMs: 10,
+    },
+    {
+      seq: 3,
+      ts: "2026-12-25T10:00:02.000Z",
+      runId: "r1",
+      arch: "v1",
+      type: "tool_call",
+      mode: "execute",
+      outerRound: 1,
+      stepId: "s001",
+      turnIndex: 1,
+      toolCallId: "b1",
+      toolName: "bash",
+      argsSummary: "curl /list",
+      isError: false,
+      durationMs: 25,
+      actionSignature: "bash:aaa",
+      repeat: false,
+      exitCode: 0,
+      truncation: { truncated: true, rawLines: 200, rawBytes: 8000, keptLines: 100, outputRef: "/workspace/.tool_outputs/0001_b1.log" },
+    },
+    {
+      seq: 4,
+      ts: "2026-12-25T10:00:03.000Z",
+      runId: "r1",
+      arch: "v1",
+      type: "tool_call",
+      mode: "execute",
+      outerRound: 1,
+      stepId: "s001",
+      turnIndex: 1,
+      toolCallId: "b2",
+      toolName: "bash",
+      argsSummary: "curl /list",
+      isError: false,
+      durationMs: 20,
+      actionSignature: "bash:aaa",
+      repeat: true,
+      repeatOf: "s001",
+      exitCode: 0,
+    },
+    {
+      seq: 5,
+      ts: "2026-12-25T10:00:04.000Z",
+      runId: "r1",
+      arch: "v1",
+      type: "tool_call",
+      mode: "execute",
+      outerRound: 1,
+      stepId: "s001",
+      turnIndex: 2,
+      toolCallId: "sf1",
+      toolName: "submit_fact",
+      argsSummary: "{}",
+      isError: true,
+      durationMs: 1,
+      repeat: false,
+      factValidation: { accepted: false, rejectReason: "missing condition" },
+    },
+    {
+      seq: 6,
+      ts: "2026-12-25T10:00:05.000Z",
+      runId: "r1",
+      arch: "v1",
+      type: "tool_call",
+      mode: "execute",
+      outerRound: 1,
+      stepId: "s001",
+      turnIndex: 3,
+      toolCallId: "sf2",
+      toolName: "submit_fact",
+      argsSummary: "{}",
+      isError: false,
+      durationMs: 1,
+      repeat: false,
+      factValidation: { accepted: true },
+    },
+    {
+      seq: 7,
+      ts: "2026-12-25T10:00:06.000Z",
+      runId: "r1",
+      arch: "v1",
+      type: "llm_call",
+      mode: "decide",
+      outerRound: 2,
+      turnIndex: 1,
+      request: { systemPromptChars: 100, contextMessageCount: 2, contextChars: 350, toolNames: ["plan_step", "stop_task"] },
+      response: { stopReason: "toolUse", textChars: 0, thinkingChars: 0, toolCallCount: 1, toolCallNames: ["stop_task"] },
+      usage: makeUsage(140, 60),
+      cumulativeTotalTokens: 600,
+      latencyMs: 10,
+    },
+  ];
+
+  const metrics = computeRunMetrics(events, [
+    {
+      seq: 1,
+      ts: "2026-12-25T10:00:05.000Z",
+      runId: "r1",
+      type: "fact_recorded",
+      factId: "f001",
+      stepId: "s001",
+      outerRound: 1,
+      claim: "Header value found",
+      condition: "GET /list",
+      rawObservation: "line 150: X-Demo-Key=ok-123",
+      untestedVariants: ["GET /status with header"],
+    },
+  ]);
+
+  assert.equal(metrics.totalTokens, 600);
+  assert.equal(metrics.decideTokens, 350);
+  assert.equal(metrics.tokensBeforeFirstValidFact, 400);
+  assert.equal(metrics.factSubmitAcceptRate, 0.5);
+  assert.equal(metrics.factConditionCompleteRate, 1);
+  assert.equal(metrics.longOutputCount, 1);
+  assert.equal(metrics.postLongOutputContextDeltas[0]?.deltaInputTokens, 40);
+  assert.equal(metrics.postLongOutputContextDeltas[0]?.deltaContextChars, 150);
+  assert.equal(metrics.actionRepeatRate, 0.5);
+});

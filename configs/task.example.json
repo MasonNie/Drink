@@ -1,0 +1,36 @@
+{
+  "taskId": "example-target-001",
+  "objective": "Identify and verify the vulnerability or retrieve the flag from the authorized target endpoint.",
+  "target": {
+    "name": "example-web-target",
+    "endpoints": ["http://host.docker.internal:8080"],
+    "notes": "Replace with your external authorized lab endpoint. Never hardcode targets in source."
+  },
+  "sandbox": {
+    "containerMode": "ephemeral",
+    "image": "drink-kali-slim:latest",
+    "network": "bridge",
+    "addHostGateway": true,
+    "commandTimeoutSec": 90,
+    "memoryMb": 2048,
+    "cpus": 2,
+    "pidsLimit": 256,
+    "keepContainer": false,
+    "truncation": {
+      "enabled": true,
+      "maxLines": 120,
+      "headLines": 50,
+      "tailLines": 50,
+      "maxBytes": 24576
+    }
+  },
+  "budget": {
+    "maxTotalTokens": 200000,
+    "maxOuterRounds": 10,
+    "maxDecideTurns": 3,
+    "maxStepTurns": 15,
+    "maxBaselineTurns": 40,
+    "maxWallTimeSec": 900
+  },
+  "tags": ["smoke"]
+}

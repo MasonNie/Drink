@@ -1,0 +1,9 @@
+{
+  "profileId": "deepseek-builtin",
+  "mode": "builtin",
+  "provider": "deepseek",
+  "modelId": "deepseek-flash",
+  "apiKeyEnv": "DEEPSEEK_API_KEY",
+  "temperature": 0.2,
+  "maxTokens": 4096
+}

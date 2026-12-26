@@ -1,0 +1,163 @@
+import type { GraphEvent } from "../types/graph.js";
+import type {
+  RunMetrics,
+  TraceEvent,
+  TraceLlmCallEvent,
+  TraceToolCallEvent,
+} from "../types/trace.js";
+
+function getCallTokens(ev: TraceLlmCallEvent): number {
+  if (ev.usage.totalTokens > 0) return ev.usage.totalTokens;
+  return ev.usage.input + ev.usage.output + ev.usage.cacheRead + ev.usage.cacheWrite;
+}
+
+function hasText(v: unknown): boolean {
+  return typeof v === "string" && v.trim().length > 0;
+}
+
+function findAdjacentLlm(
+  events: readonly TraceEvent[],
+  startIdx: number,
+  direction: -1 | 1,
+  mode: "decide" | "baseline",
+): TraceLlmCallEvent | undefined {
+  for (let i = startIdx + direction; i >= 0 && i < events.length; i += direction) {
+    const item = events[i]!;
+    if (item.type === "llm_call" && item.mode === mode) {
+      return item;
+    }
+  }
+  return undefined;
+}
+
+export function computeRunMetrics(
+  traceEvents: readonly TraceEvent[],
+  graphEvents?: readonly GraphEvent[],
+  wallTimeMsOverride?: number,
+): RunMetrics {
+  const llmEvents = traceEvents.filter((e): e is TraceLlmCallEvent => e.type === "llm_call");
+  const toolEvents = traceEvents.filter((e): e is TraceToolCallEvent => e.type === "tool_call");
+
+  let decideLlmCalls = 0;
+  let executeLlmCalls = 0;
+  let baselineLlmCalls = 0;
+  let decideTokens = 0;
+  let executeTokens = 0;
+  let baselineTokens = 0;
+  let totalCostUsd = 0;
+
+  for (const e of llmEvents) {
+    const tokens = getCallTokens(e);
+    totalCostUsd += e.usage.cost?.total ?? 0;
+    if (e.mode === "decide") {
+      decideLlmCalls += 1;
+      decideTokens += tokens;
+    } else if (e.mode === "execute") {
+      executeLlmCalls += 1;
+      executeTokens += tokens;
+    } else {
+      baselineLlmCalls += 1;
+      baselineTokens += tokens;
+    }
+  }
+
+  const totalTokens = decideTokens + executeTokens + baselineTokens;
+  const decideTokenRatio = totalTokens > 0 ? decideTokens / totalTokens : 0;
+
+  let tokensBeforeFirstValidFact: number | null = null;
+  let submitFactAttempts = 0;
+  let submitFactAccepted = 0;
+  let runningTokens = 0;
+
+  for (const ev of traceEvents) {
+    if (ev.type === "llm_call") {
+      runningTokens = ev.cumulativeTotalTokens;
+    } else if (ev.type === "tool_call" && ev.toolName === "submit_fact") {
+      submitFactAttempts += 1;
+      if (ev.factValidation?.accepted) {
+        submitFactAccepted += 1;
+        if (tokensBeforeFirstValidFact === null) {
+          tokensBeforeFirstValidFact = runningTokens;
+        }
+      }
+    }
+  }
+
+  const factSubmitAcceptRate =
+    submitFactAttempts > 0 ? submitFactAccepted / submitFactAttempts : null;
+
+  let factConditionCompleteRate: number | null = null;
+  if (graphEvents) {
+    const factEvents = graphEvents.filter((g) => g.type === "fact_recorded");
+    if (factEvents.length > 0) {
+      const complete = factEvents.filter(
+        (f) =>
+          hasText(f.condition) &&
+          hasText(f.rawObservation) &&
+          Array.isArray(f.untestedVariants) &&
+          f.untestedVariants.length > 0 &&
+          f.untestedVariants.every((v) => hasText(v)),
+      ).length;
+      factConditionCompleteRate = complete / factEvents.length;
+    }
+  }
+
+  let longOutputCount = 0;
+  const postLongOutputContextDeltas: RunMetrics["postLongOutputContextDeltas"] = [];
+
+  for (let i = 0; i < traceEvents.length; i += 1) {
+    const ev = traceEvents[i]!;
+    if (ev.type !== "tool_call" || ev.toolName !== "bash" || !ev.truncation?.truncated) {
+      continue;
+    }
+    longOutputCount += 1;
+    const targetMode = ev.mode === "execute" ? "decide" : "baseline";
+    const prev = findAdjacentLlm(traceEvents, i, -1, targetMode);
+    const next = findAdjacentLlm(traceEvents, i, 1, targetMode);
+    postLongOutputContextDeltas.push({
+      toolCallId: ev.toolCallId,
+      rawLines: ev.truncation.rawLines,
+      deltaInputTokens: prev && next ? next.usage.input - prev.usage.input : null,
+      deltaContextChars:
+        prev && next ? next.request.contextChars - prev.request.contextChars : null,
+    });
+  }
+
+  const bashEvents = toolEvents.filter((t) => t.toolName === "bash");
+  const totalBashCalls = bashEvents.length;
+  const repeatBashCalls = bashEvents.filter((t) => t.repeat).length;
+  const actionRepeatRate = totalBashCalls > 0 ? repeatBashCalls / totalBashCalls : null;
+
+  let wallTimeMs = wallTimeMsOverride ?? 0;
+  if (wallTimeMsOverride === undefined && traceEvents.length >= 2) {
+    const firstTs = Date.parse(traceEvents[0]!.ts);
+    const lastTs = Date.parse(traceEvents[traceEvents.length - 1]!.ts);
+    if (!Number.isNaN(firstTs) && !Number.isNaN(lastTs)) {
+      wallTimeMs = Math.max(0, lastTs - firstTs);
+    }
+  }
+
+  return {
+    totalLlmCalls: llmEvents.length,
+    decideLlmCalls,
+    executeLlmCalls,
+    baselineLlmCalls,
+    totalTokens,
+    decideTokens,
+    executeTokens,
+    baselineTokens,
+    decideTokenRatio,
+    totalCostUsd,
+    tokensBeforeFirstValidFact,
+    submitFactAttempts,
+    submitFactAccepted,
+    factSubmitAcceptRate,
+    factConditionCompleteRate,
+    longOutputCount,
+    postLongOutputContextDeltas,
+    totalBashCalls,
+    repeatBashCalls,
+    actionRepeatRate,
+    wallTimeMs,
+  };
+}

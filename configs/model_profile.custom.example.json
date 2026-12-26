@@ -1,0 +1,14 @@
+{
+  "profileId": "custom-openai-compat",
+  "mode": "custom",
+  "provider": "my-gateway",
+  "modelId": "gpt-4o-mini",
+  "name": "Custom OpenAI-Compatible Endpoint",
+  "api": "openai-completions",
+  "baseUrl": "https://api.example.com/v1",
+  "apiKeyEnv": "CUSTOM_LLM_API_KEY",
+  "contextWindow": 128000,
+  "maxTokens": 4096,
+  "reasoning": false,
+  "temperature": 0.2
+}

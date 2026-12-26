@@ -1,0 +1,202 @@
+import { mkdir, writeFile } from "node:fs/promises";
+import { join, resolve } from "node:path";
+import type { ResolvedModelConfig, TaskConfig } from "../types/config.js";
+import type { StopReasonKind } from "../types/graph.js";
+import type { RunResult, SandboxExecutor } from "../types/runtime.js";
+import { DefaultBudgetTracker } from "../core/budget.js";
+import { computeRunMetrics } from "../inspect/metrics.js";
+import { DEFAULT_TRUNCATION_CONFIG } from "../config/loader.js";
+import { DockerSandboxExecutor } from "../sandbox/docker.js";
+import { createBashTool } from "../tools/bash.js";
+import { TraceCollector } from "../trace/collector.js";
+import { runSinglePhaseLoop } from "./loop-runner.js";
+
+const BASELINE_SYSTEM_PROMPT = [
+  "You are a single-loop evaluation agent operating inside an isolated Docker container via `bash` (cwd: /workspace).",
+  "Complete the stated objective against the target endpoint(s).",
+  "If `bash` truncates long output, read the spilled file at `/workspace/.tool_outputs/...` with `sed`/`grep`/`head`/`tail`.",
+  "When done (or unable to proceed further), stop calling tools and provide a concise evidence-grounded summary.",
+].join("\n");
+
+function buildBaselineUserPrompt(task: TaskConfig): string {
+  const lines = [
+    `# Objective`,
+    task.objective,
+    "",
+    `# Target`,
+    `- name: ${task.target.name}`,
+    `- endpoints: ${task.target.endpoints.join(", ")}`,
+  ];
+  if (task.target.notes) {
+    lines.push(`- notes: ${task.target.notes}`);
+  }
+  lines.push(
+    "",
+    "Use `bash` inside the container to investigate and verify the objective.",
+  );
+  return lines.join("\n");
+}
+
+export interface RunBaselineOptions {
+  runsDir?: string;
+  runId?: string;
+  keepContainer?: boolean;
+  signal?: AbortSignal;
+  /** Optional sandbox factory override for testing. */
+  createSandbox?: (runId: string, hostWorkspaceDir: string) => Promise<SandboxExecutor>;
+}
+
+/**
+ * Bare `pi` single-loop baseline control arm.
+ * Uses the exact same `runAgentLoop`, container `bash` tool, budget tracker, and `TraceCollector`
+ * schema as V1 — with NO FGS graph, NO Decide/Execute context reset, and NO `submit_fact`.
+ */
+export async function runBaseline(
+  task: TaskConfig,
+  resolvedModel: ResolvedModelConfig,
+  options?: RunBaselineOptions,
+): Promise<RunResult> {
+  const startedAtMs = Date.now();
+  const stamp = new Date(startedAtMs).toISOString().replace(/[:.]/g, "-");
+  const runId = options?.runId ?? `${task.taskId}-baseline-${stamp}`;
+  const runsRoot = resolve(options?.runsDir ?? "runs");
+  const runDir = join(runsRoot, runId);
+  const workspaceDir = join(runDir, "workspace");
+  const tracePath = join(runDir, "trace.jsonl");
+
+  await mkdir(workspaceDir, { recursive: true });
+  const effectiveSandboxCfg =
+    options?.keepContainer !== undefined
+      ? { ...task.sandbox, keepContainer: options.keepContainer }
+      : task.sandbox;
+
+  await writeFile(
+    join(runDir, "task.snapshot.json"),
+    JSON.stringify(
+      {
+        runId,
+        arch: "baseline",
+        task: { ...task, sandbox: effectiveSandboxCfg },
+        modelProfile: {
+          profileId: resolvedModel.profileId,
+          provider: resolvedModel.model.provider,
+          modelId: resolvedModel.model.id,
+        },
+      },
+      null,
+      2,
+    ),
+    "utf8",
+  );
+
+  const budget = new DefaultBudgetTracker(task.budget, startedAtMs);
+  const trace = new TraceCollector(tracePath, runId, "baseline");
+  const sessionSeenSignatures = new Map<string, string>();
+  const maxBaselineTurns = task.budget.maxBaselineTurns ?? 40;
+
+  let sandbox: SandboxExecutor | undefined;
+  let stopReason: StopReasonKind = "decider_stop";
+  let summary = "";
+
+  try {
+    sandbox = options?.createSandbox
+      ? await options.createSandbox(runId, workspaceDir)
+      : await DockerSandboxExecutor.create(runId, workspaceDir, effectiveSandboxCfg);
+
+    await trace.emit({
+      type: "run_start",
+      taskId: task.taskId,
+      modelProfileId: resolvedModel.profileId,
+      provider: resolvedModel.model.provider,
+      modelId: resolvedModel.model.id,
+      budget: {
+        maxTotalTokens: task.budget.maxTotalTokens,
+        maxOuterRounds: task.budget.maxOuterRounds,
+        maxBaselineTurns,
+        ...(task.budget.maxWallTimeSec !== undefined
+          ? { maxWallTimeSec: task.budget.maxWallTimeSec }
+          : {}),
+      },
+      truncationEnabled:
+        effectiveSandboxCfg.truncation?.enabled ?? DEFAULT_TRUNCATION_CONFIG.enabled,
+      truncationMaxLines:
+        effectiveSandboxCfg.truncation?.maxLines ?? DEFAULT_TRUNCATION_CONFIG.maxLines,
+    });
+
+    const bashTool = createBashTool({
+      sandbox,
+      checkRepeat: (sig) => sessionSeenSignatures.get(sig),
+      onAttempt: (attempt) => {
+        if (!sessionSeenSignatures.has(attempt.actionSignature)) {
+          sessionSeenSignatures.set(attempt.actionSignature, attempt.toolCallId);
+        }
+      },
+    });
+
+    const loopRes = await runSinglePhaseLoop({
+      mode: "baseline",
+      outerRound: 0,
+      systemPrompt: BASELINE_SYSTEM_PROMPT,
+      userPrompt: buildBaselineUserPrompt(task),
+      tools: [bashTool],
+      maxTurns: maxBaselineTurns,
+      resolvedModel,
+      budget,
+      trace,
+      signal: options?.signal,
+    });
+
+    if (loopRes.aborted) {
+      stopReason = "aborted";
+      summary = "Baseline run aborted by signal.";
+    } else if (loopRes.errorMessage) {
+      stopReason = "error";
+      summary = `Baseline error: ${loopRes.errorMessage}`;
+    } else if (loopRes.budgetExceeded || loopRes.hitMaxTurns) {
+      stopReason = "budget_exceeded";
+      summary = loopRes.budgetExceeded
+        ? budget.snapshot().exceededReason ?? "Budget exceeded during baseline run."
+        : `Reached maxBaselineTurns (${maxBaselineTurns}).`;
+    } else {
+      stopReason = "decider_stop";
+      summary =
+        loopRes.lastAssistantMessage?.content
+          .filter((c) => c.type === "text")
+          .map((c) => c.text)
+          .join(" ")
+          .replace(/\s+/g, " ")
+          .trim()
+          .slice(0, 400) || `Baseline completed in ${loopRes.turnsUsed} turn(s).`;
+    }
+  } catch (err) {
+    stopReason = options?.signal?.aborted ? "aborted" : "error";
+    summary = err instanceof Error ? err.message : String(err);
+  } finally {
+    await sandbox?.dispose();
+  }
+
+  const wallTimeMs = Date.now() - startedAtMs;
+  const metrics = computeRunMetrics(trace.getAllEvents(), undefined, wallTimeMs);
+
+  await trace.emit({
+    type: "run_end",
+    stopReason,
+    summary,
+    metrics,
+  });
+
+  await writeFile(
+    join(runDir, "summary.json"),
+    JSON.stringify({ runId, arch: "baseline", taskId: task.taskId, stopReason, summary, metrics }, null, 2),
+    "utf8",
+  );
+
+  return {
+    runId,
+    runDir,
+    tracePath,
+    stopReason,
+    summary,
+    metrics,
+  };
+}

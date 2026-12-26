@@ -1,0 +1,133 @@
+#!/usr/bin/env node
+import { existsSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { loadModelProfile, loadTaskConfig, resolveModelProfile } from "./config/loader.js";
+import { runV1 } from "./core/outer-loop.js";
+import { readGraphEvents } from "./graph/store.js";
+import { formatCompareReport, formatInspectReport } from "./inspect/formatter.js";
+import { computeRunMetrics } from "./inspect/metrics.js";
+import { runBaseline } from "./modes/baseline.js";
+import { readTraceEvents } from "./trace/collector.js";
+
+function getFlag(args: string[], name: string): string | undefined {
+  const idx = args.indexOf(name);
+  if (idx === -1 || idx + 1 >= args.length) return undefined;
+  return args[idx + 1];
+}
+
+function hasFlag(args: string[], name: string): boolean {
+  return args.includes(name);
+}
+
+function printUsage(): void {
+  console.log(`Usage:
+  drink run-v1       --task <task.json> --model <model_profile.json> [--runs-dir <dir>] [--run-id <id>] [--keep-container]
+  drink run-baseline --task <task.json> --model <model_profile.json> [--runs-dir <dir>] [--run-id <id>] [--keep-container]
+  drink inspect      <runDir>
+  drink compare      <v1RunDir> <baselineRunDir>`);
+}
+
+async function main(): Promise<void> {
+  const args = process.argv.slice(2);
+  const cmd = args[0];
+
+  if (!cmd || cmd === "--help" || cmd === "-h") {
+    printUsage();
+    return;
+  }
+
+  if (cmd === "run-v1" || cmd === "run-baseline") {
+    const taskPath = getFlag(args, "--task");
+    const modelPath = getFlag(args, "--model");
+    if (!taskPath || !modelPath) {
+      console.error("Error: --task and --model are required.");
+      printUsage();
+      process.exitCode = 1;
+      return;
+    }
+
+    const runsDir = getFlag(args, "--runs-dir");
+    const runId = getFlag(args, "--run-id");
+    const keepContainer = hasFlag(args, "--keep-container");
+
+    const task = await loadTaskConfig(taskPath);
+    const profile = await loadModelProfile(modelPath);
+    const resolvedModel = resolveModelProfile(profile);
+
+    const controller = new AbortController();
+    const onSig = () => controller.abort();
+    process.once("SIGINT", onSig);
+    process.once("SIGTERM", onSig);
+
+    try {
+      const opts = {
+        ...(runsDir ? { runsDir } : {}),
+        ...(runId ? { runId } : {}),
+        ...(keepContainer ? { keepContainer: true } : {}),
+        signal: controller.signal,
+      };
+      const result =
+        cmd === "run-v1"
+          ? await runV1(task, resolvedModel, opts)
+          : await runBaseline(task, resolvedModel, opts);
+
+      console.log(JSON.stringify(result, null, 2));
+    } finally {
+      process.removeListener("SIGINT", onSig);
+      process.removeListener("SIGTERM", onSig);
+    }
+    return;
+  }
+
+  if (cmd === "inspect") {
+    const runDirArg = args[1];
+    if (!runDirArg) {
+      console.error("Error: <runDir> is required.");
+      printUsage();
+      process.exitCode = 1;
+      return;
+    }
+    const runDir = resolve(runDirArg);
+    const traceEvents = await readTraceEvents(join(runDir, "trace.jsonl"));
+    const graphPath = join(runDir, "graph.jsonl");
+    const graphEvents = existsSync(graphPath) ? await readGraphEvents(graphPath) : undefined;
+    const metrics = computeRunMetrics(traceEvents, graphEvents);
+    console.log(formatInspectReport(runDir, traceEvents, metrics, graphEvents));
+    return;
+  }
+
+  if (cmd === "compare") {
+    const v1DirArg = args[1];
+    const baseDirArg = args[2];
+    if (!v1DirArg || !baseDirArg) {
+      console.error("Error: <v1RunDir> and <baselineRunDir> are required.");
+      printUsage();
+      process.exitCode = 1;
+      return;
+    }
+    const v1Dir = resolve(v1DirArg);
+    const baseDir = resolve(baseDirArg);
+
+    const v1Trace = await readTraceEvents(join(v1Dir, "trace.jsonl"));
+    const v1GraphPath = join(v1Dir, "graph.jsonl");
+    const v1Graph = existsSync(v1GraphPath) ? await readGraphEvents(v1GraphPath) : undefined;
+    const v1Metrics = computeRunMetrics(v1Trace, v1Graph);
+
+    const baseTrace = await readTraceEvents(join(baseDir, "trace.jsonl"));
+    const baseGraphPath = join(baseDir, "graph.jsonl");
+    const baseGraph = existsSync(baseGraphPath) ? await readGraphEvents(baseGraphPath) : undefined;
+    const baseMetrics = computeRunMetrics(baseTrace, baseGraph);
+
+    console.log(formatCompareReport(v1Dir, v1Metrics, baseDir, baseMetrics));
+    return;
+  }
+
+  console.error(`Unknown command: ${cmd}`);
+  printUsage();
+  process.exitCode = 1;
+}
+
+main().catch((err) => {
+  console.error(err instanceof Error ? err.message : String(err));
+  process.exitCode = 1;
+});
