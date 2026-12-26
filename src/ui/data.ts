@@ -1,0 +1,751 @@
+import { existsSync } from "node:fs";
+import { open, readdir, readFile, stat } from "node:fs/promises";
+import { join, posix, resolve, sep } from "node:path";
+import { reduceGraph } from "../graph/store.js";
+import { computeRunMetrics } from "../inspect/metrics.js";
+import type {
+  BudgetConfig,
+  ModelProfile,
+  RunArchitecture,
+  TargetSpec,
+  TaskConfig,
+} from "../types/config.js";
+import type { DeciderOutcome, GraphEvent, GraphState, StopReasonKind } from "../types/graph.js";
+import type { RunMetrics, TraceEvent, TraceRunEndEvent, TraceRunStartEvent } from "../types/trace.js";
+
+const ACTIVE_CLI_STALE_MS = 10 * 60 * 1000;
+const MAX_OUTPUT_READ_BYTES = 262_144;
+const SAFE_ID_RE = /^[a-zA-Z0-9._-]+$/;
+
+export type UiRunStatus =
+  | "running"
+  | "achieved"
+  | "exhausted"
+  | "blocked"
+  | "budget_exceeded"
+  | "error"
+  | "aborted"
+  | "completed"
+  | "incomplete";
+
+export interface ActiveRunInfo {
+  runId: string;
+  arch: RunArchitecture;
+  startedAtMs: number;
+  controller: AbortController;
+  taskId: string;
+  modelProfileId: string;
+  provider: string;
+  modelId: string;
+  error?: string;
+}
+
+export interface UiRunSummary {
+  runId: string;
+  arch: RunArchitecture | "unknown";
+  status: UiRunStatus;
+  stopReason?: StopReasonKind;
+  outcome?: DeciderOutcome;
+  isRunning: boolean;
+  isManagedByUi: boolean;
+  taskId: string;
+  modelLabel: string;
+  livePhase: string;
+  startedAtMs: number;
+  updatedAtMs: number;
+  elapsedSec: number;
+  maxWallTimeSec: number | null;
+  factsCount: number;
+  stepsCount: number;
+  bashCalls: number;
+  totalTokens: number;
+  cacheHitRate: number | null;
+}
+
+export interface UiLiveProgress {
+  isRunning: boolean;
+  isManagedByUi: boolean;
+  currentPhase: string;
+  currentRound: number;
+  currentStepId: string | null;
+  currentTurn: number;
+  currentStepBashCalls: number;
+  stepBashBudget: number | null;
+  totalBashCalls: number;
+  maxTotalBashCalls: number | null;
+  elapsedSec: number;
+  maxWallTimeSec: number | null;
+  lastEventTs: string | null;
+}
+
+export interface UiTaskSnapshot {
+  runId: string;
+  arch: RunArchitecture;
+  task: TaskConfig;
+  modelProfile: {
+    profileId: string;
+    provider: string;
+    modelId: string;
+  };
+}
+
+export interface UiSummaryFile {
+  runId: string;
+  arch: RunArchitecture;
+  taskId: string;
+  stopReason: StopReasonKind;
+  outcome?: DeciderOutcome;
+  summary: string;
+  metrics: RunMetrics;
+}
+
+export interface UiRunDetail {
+  runId: string;
+  arch: RunArchitecture | "unknown";
+  status: UiRunStatus;
+  summary: UiSummaryFile | null;
+  snapshot: UiTaskSnapshot | null;
+  graphState: GraphState | null;
+  graphEvents: GraphEvent[];
+  traceEvents: TraceEvent[];
+  metrics: RunMetrics;
+  liveProgress: UiLiveProgress;
+}
+
+export interface UiConfigTaskEntry {
+  file: string;
+  taskId: string;
+  objective: string;
+  target: TargetSpec;
+  budget: BudgetConfig;
+  sandboxImage?: string;
+}
+
+export interface UiConfigModelEntry {
+  file: string;
+  profileId: string;
+  mode: ModelProfile["mode"];
+  provider: string;
+  modelId: string;
+  apiKeyEnv?: string;
+  apiKeySet: boolean;
+}
+
+export interface UiConfigsResponse {
+  configsDir: string;
+  tasks: UiConfigTaskEntry[];
+  models: UiConfigModelEntry[];
+}
+
+export interface SpilledOutputResult {
+  ref: string;
+  filename: string;
+  sizeBytes: number;
+  truncated: boolean;
+  content: string;
+}
+
+export class UiHttpError extends Error {
+  readonly statusCode: number;
+  constructor(statusCode: number, message: string) {
+    super(message);
+    this.statusCode = statusCode;
+  }
+}
+
+export function isSafeRunId(runId: string): boolean {
+  if (!runId || runId === "." || runId === ".." || runId.includes("..")) {
+    return false;
+  }
+  return SAFE_ID_RE.test(runId);
+}
+
+/**
+ * Reads a JSONL file safely while another process may be appending to it.
+ * Silently ignores an incomplete trailing line if JSON.parse fails on the final line.
+ */
+export async function readJsonlSafe<T>(filePath: string): Promise<T[]> {
+  if (!existsSync(filePath)) return [];
+  const raw = await readFile(filePath, "utf8");
+  const lines = raw.split(/\r?\n/);
+  const items: T[] = [];
+  for (let i = 0; i < lines.length; i += 1) {
+    const trimmed = lines[i]?.trim() ?? "";
+    if (!trimmed) continue;
+    try {
+      items.push(JSON.parse(trimmed) as T);
+    } catch {
+      // Ignore unflushed/partial trailing line during active append.
+      if (i === lines.length - 1 || lines.slice(i + 1).every((l) => !l.trim())) {
+        break;
+      }
+    }
+  }
+  return items;
+}
+
+async function readJsonFileSafe<T>(filePath: string): Promise<T | null> {
+  if (!existsSync(filePath)) return null;
+  try {
+    const raw = await readFile(filePath, "utf8");
+    return JSON.parse(raw) as T;
+  } catch {
+    return null;
+  }
+}
+
+function deriveStatus(
+  isRunning: boolean,
+  stopReason?: StopReasonKind,
+  outcome?: DeciderOutcome,
+): UiRunStatus {
+  if (isRunning) return "running";
+  if (stopReason === "decider_stop") {
+    if (outcome === "achieved" || outcome === "exhausted" || outcome === "blocked") {
+      return outcome;
+    }
+    return "completed";
+  }
+  if (
+    stopReason === "budget_exceeded" ||
+    stopReason === "error" ||
+    stopReason === "aborted"
+  ) {
+    return stopReason;
+  }
+  return "incomplete";
+}
+
+function computeLivePhase(
+  isRunning: boolean,
+  arch: RunArchitecture | "unknown",
+  traceEvents: readonly TraceEvent[],
+  graphState: GraphState | null,
+  status: UiRunStatus,
+): {
+  livePhase: string;
+  currentPhase: string;
+  currentRound: number;
+  currentStepId: string | null;
+  currentTurn: number;
+  currentStepBashCalls: number;
+} {
+  let currentRound = 0;
+  let currentStepId: string | null = null;
+  let currentTurn = 0;
+  let lastMode: "decide" | "execute" | "baseline" | null = null;
+  let lastBoundary: "decide_end" | "execute_end" | null = null;
+
+  for (const ev of traceEvents) {
+    if (ev.type === "llm_call" || ev.type === "tool_call") {
+      currentRound = Math.max(currentRound, ev.outerRound);
+      if (ev.stepId) currentStepId = ev.stepId;
+      currentTurn = ev.turnIndex;
+      lastMode = ev.mode;
+      lastBoundary = null;
+    } else if (ev.type === "round_boundary") {
+      currentRound = Math.max(currentRound, ev.outerRound);
+      if (ev.stepId) currentStepId = ev.stepId;
+      lastBoundary = ev.phase;
+    }
+  }
+
+  let activeStepId: string | null = currentStepId;
+  if (graphState) {
+    const lastPlanned = [...graphState.stepOrder]
+      .reverse()
+      .map((id) => graphState.steps[id])
+      .find((s) => s && s.status === "planned");
+    if (lastPlanned) {
+      activeStepId = lastPlanned.stepId;
+      currentRound = Math.max(currentRound, lastPlanned.outerRound);
+    }
+  }
+
+  let currentStepBashCalls = 0;
+  if (activeStepId) {
+    for (const ev of traceEvents) {
+      if (
+        ev.type === "tool_call" &&
+        ev.toolName === "bash" &&
+        !ev.isError &&
+        ev.stepId === activeStepId
+      ) {
+        currentStepBashCalls += 1;
+      }
+    }
+  }
+
+  if (!isRunning) {
+    const doneLabel =
+      status === "achieved"
+        ? "Done · achieved"
+        : status === "exhausted"
+          ? "Done · exhausted"
+          : status === "blocked"
+            ? "Done · blocked"
+            : status === "completed"
+              ? "Done"
+              : status === "incomplete"
+                ? "Incomplete"
+                : `Stopped · ${status}`;
+    return {
+      livePhase: doneLabel,
+      currentPhase: doneLabel,
+      currentRound,
+      currentStepId: activeStepId,
+      currentTurn,
+      currentStepBashCalls,
+    };
+  }
+
+  if (arch === "baseline") {
+    const phase = currentTurn > 0 ? `Baseline · t=${currentTurn}` : "Baseline · starting";
+    return {
+      livePhase: phase,
+      currentPhase: phase,
+      currentRound: 0,
+      currentStepId: null,
+      currentTurn,
+      currentStepBashCalls: 0,
+    };
+  }
+
+  if (lastBoundary === "decide_end" && activeStepId) {
+    const phase = `Execute · ${activeStepId} starting`;
+    return {
+      livePhase: phase,
+      currentPhase: phase,
+      currentRound,
+      currentStepId: activeStepId,
+      currentTurn: 0,
+      currentStepBashCalls,
+    };
+  }
+  if (lastBoundary === "execute_end") {
+    const nextRound = currentRound + 1;
+    const phase = `Decide · R${nextRound} starting`;
+    return {
+      livePhase: phase,
+      currentPhase: phase,
+      currentRound: nextRound,
+      currentStepId: null,
+      currentTurn: 0,
+      currentStepBashCalls: 0,
+    };
+  }
+  if (lastMode === "execute" && activeStepId) {
+    const phase = `Execute · ${activeStepId} t=${currentTurn}`;
+    return {
+      livePhase: phase,
+      currentPhase: phase,
+      currentRound,
+      currentStepId: activeStepId,
+      currentTurn,
+      currentStepBashCalls,
+    };
+  }
+  if (lastMode === "decide") {
+    const phase = `Decide · R${Math.max(1, currentRound)}`;
+    return {
+      livePhase: phase,
+      currentPhase: phase,
+      currentRound: Math.max(1, currentRound),
+      currentStepId: activeStepId,
+      currentTurn,
+      currentStepBashCalls,
+    };
+  }
+
+  const startPhase = arch === "v1" ? "Decide · R1 starting" : "Starting";
+  return {
+    livePhase: startPhase,
+    currentPhase: startPhase,
+    currentRound: arch === "v1" ? 1 : 0,
+    currentStepId: activeStepId,
+    currentTurn,
+    currentStepBashCalls,
+  };
+}
+
+function getCacheHitRate(metrics: RunMetrics): number | null {
+  const denom = metrics.totalInputTokens + metrics.totalCacheReadTokens;
+  if (denom <= 0) return null;
+  return metrics.totalCacheReadTokens / denom;
+}
+
+function getRunTimestamps(
+  traceEvents: readonly TraceEvent[],
+  fileMtimeMs: number,
+  activeInfo?: ActiveRunInfo,
+): { startedAtMs: number; updatedAtMs: number; lastEventTs: string | null } {
+  const firstTs = traceEvents[0]?.ts ? Date.parse(traceEvents[0].ts) : NaN;
+  const lastEventTs = traceEvents.length > 0 ? traceEvents[traceEvents.length - 1]!.ts : null;
+  const lastParsed = lastEventTs ? Date.parse(lastEventTs) : NaN;
+
+  const startedAtMs = !Number.isNaN(firstTs)
+    ? firstTs
+    : activeInfo?.startedAtMs ?? fileMtimeMs;
+  const updatedAtMs = Math.max(
+    !Number.isNaN(lastParsed) ? lastParsed : 0,
+    fileMtimeMs,
+    activeInfo?.startedAtMs ?? 0,
+  );
+  return { startedAtMs, updatedAtMs, lastEventTs };
+}
+
+export async function listRuns(
+  runsDir: string,
+  activeRuns: ReadonlyMap<string, ActiveRunInfo>,
+): Promise<UiRunSummary[]> {
+  const dirNames = new Set<string>();
+  if (existsSync(runsDir)) {
+    const entries = await readdir(runsDir, { withFileTypes: true });
+    for (const entry of entries) {
+      if (entry.isDirectory() && isSafeRunId(entry.name)) {
+        dirNames.add(entry.name);
+      }
+    }
+  }
+  for (const runId of activeRuns.keys()) {
+    if (isSafeRunId(runId)) dirNames.add(runId);
+  }
+
+  const nowMs = Date.now();
+  const summaries: UiRunSummary[] = [];
+
+  for (const runId of dirNames) {
+    const runDir = join(runsDir, runId);
+    const tracePath = join(runDir, "trace.jsonl");
+    const graphPath = join(runDir, "graph.jsonl");
+    const snapPath = join(runDir, "task.snapshot.json");
+    const hasTrace = existsSync(tracePath);
+    const hasGraph = existsSync(graphPath);
+    const hasSnap = existsSync(snapPath);
+    const activeInfo = activeRuns.get(runId);
+
+    if (!hasTrace && !hasGraph && !hasSnap && !activeInfo) continue;
+
+    let latestMtimeMs = 0;
+    for (const p of [tracePath, graphPath, snapPath]) {
+      if (!existsSync(p)) continue;
+      try {
+        const st = await stat(p);
+        latestMtimeMs = Math.max(latestMtimeMs, st.mtimeMs);
+      } catch {
+        // Ignore transient stat errors.
+      }
+    }
+
+    const traceEvents = hasTrace ? await readJsonlSafe<TraceEvent>(tracePath) : [];
+    const graphEvents = hasGraph ? await readJsonlSafe<GraphEvent>(graphPath) : [];
+    const snapshot = hasSnap ? await readJsonFileSafe<UiTaskSnapshot>(snapPath) : null;
+    const runStart = traceEvents.find((e): e is TraceRunStartEvent => e.type === "run_start");
+    const runEnd = [...traceEvents].reverse().find((e): e is TraceRunEndEvent => e.type === "run_end");
+    const graphState = graphEvents.length > 0 ? reduceGraph(runId, graphEvents) : null;
+    const stopEv = graphState?.stop ?? null;
+
+    const isManagedByUi = activeInfo !== undefined;
+    const cliLooksRunning =
+      !isManagedByUi &&
+      runStart !== undefined &&
+      runEnd === undefined &&
+      stopEv === null &&
+      latestMtimeMs > 0 &&
+      nowMs - latestMtimeMs <= ACTIVE_CLI_STALE_MS;
+    const isRunning = isManagedByUi || cliLooksRunning;
+
+    const arch: RunArchitecture | "unknown" =
+      runStart?.arch ?? snapshot?.arch ?? activeInfo?.arch ?? (hasGraph ? "v1" : "unknown");
+    const stopReason = runEnd?.stopReason ?? stopEv?.reason;
+    const outcome = runEnd?.outcome ?? stopEv?.outcome;
+    const status = deriveStatus(isRunning, stopReason, outcome);
+    const { startedAtMs, updatedAtMs } = getRunTimestamps(traceEvents, latestMtimeMs, activeInfo);
+    const wallTimeMsOverride = isRunning ? Math.max(0, nowMs - startedAtMs) : undefined;
+    const metrics = computeRunMetrics(
+      traceEvents,
+      graphEvents.length > 0 ? graphEvents : undefined,
+      wallTimeMsOverride,
+    );
+    const phaseInfo = computeLivePhase(isRunning, arch, traceEvents, graphState, status);
+
+    const taskId = runStart?.taskId ?? snapshot?.task.taskId ?? activeInfo?.taskId ?? runId;
+    const modelLabel = runStart
+      ? `${runStart.provider}/${runStart.modelId}`
+      : snapshot
+        ? `${snapshot.modelProfile.provider}/${snapshot.modelProfile.modelId}`
+        : activeInfo
+          ? `${activeInfo.provider}/${activeInfo.modelId}`
+          : "unknown";
+    const maxWallTimeSec =
+      runStart?.budget.maxWallTimeSec ?? snapshot?.task.budget.maxWallTimeSec ?? null;
+
+    summaries.push({
+      runId,
+      arch,
+      status,
+      ...(stopReason !== undefined ? { stopReason } : {}),
+      ...(outcome !== undefined ? { outcome } : {}),
+      isRunning,
+      isManagedByUi,
+      taskId,
+      modelLabel,
+      livePhase: phaseInfo.livePhase,
+      startedAtMs,
+      updatedAtMs,
+      elapsedSec: Math.round(metrics.wallTimeMs / 1000),
+      maxWallTimeSec,
+      factsCount: graphState ? graphState.factOrder.length : 0,
+      stepsCount: graphState ? graphState.stepOrder.length : 0,
+      bashCalls: metrics.totalBashCalls,
+      totalTokens: metrics.totalTokens,
+      cacheHitRate: getCacheHitRate(metrics),
+    });
+  }
+
+  summaries.sort((a, b) => {
+    if (a.isRunning !== b.isRunning) return a.isRunning ? -1 : 1;
+    return b.updatedAtMs - a.updatedAtMs;
+  });
+
+  return summaries;
+}
+
+export async function loadRunDetail(
+  runsDir: string,
+  runId: string,
+  activeRuns: ReadonlyMap<string, ActiveRunInfo>,
+): Promise<UiRunDetail> {
+  if (!isSafeRunId(runId)) {
+    throw new UiHttpError(400, "Invalid runId.");
+  }
+
+  const runDir = join(runsDir, runId);
+  const tracePath = join(runDir, "trace.jsonl");
+  const graphPath = join(runDir, "graph.jsonl");
+  const snapPath = join(runDir, "task.snapshot.json");
+  const summaryPath = join(runDir, "summary.json");
+  const activeInfo = activeRuns.get(runId);
+
+  const hasTrace = existsSync(tracePath);
+  const hasGraph = existsSync(graphPath);
+  const hasSnap = existsSync(snapPath);
+  const hasSummary = existsSync(summaryPath);
+
+  if (!hasTrace && !hasGraph && !hasSnap && !hasSummary && !activeInfo) {
+    throw new UiHttpError(404, `Run not found: ${runId}`);
+  }
+
+  let latestMtimeMs = 0;
+  for (const p of [tracePath, graphPath, snapPath, summaryPath]) {
+    if (!existsSync(p)) continue;
+    try {
+      const st = await stat(p);
+      latestMtimeMs = Math.max(latestMtimeMs, st.mtimeMs);
+    } catch {
+      // Ignore transient stat errors.
+    }
+  }
+
+  const [traceEvents, graphEvents, snapshot, summary] = await Promise.all([
+    hasTrace ? readJsonlSafe<TraceEvent>(tracePath) : Promise.resolve<TraceEvent[]>([]),
+    hasGraph ? readJsonlSafe<GraphEvent>(graphPath) : Promise.resolve<GraphEvent[]>([]),
+    hasSnap ? readJsonFileSafe<UiTaskSnapshot>(snapPath) : Promise.resolve<UiTaskSnapshot | null>(null),
+    hasSummary ? readJsonFileSafe<UiSummaryFile>(summaryPath) : Promise.resolve<UiSummaryFile | null>(null),
+  ]);
+
+  const runStart = traceEvents.find((e): e is TraceRunStartEvent => e.type === "run_start");
+  const runEnd = [...traceEvents].reverse().find((e): e is TraceRunEndEvent => e.type === "run_end");
+  const graphState = graphEvents.length > 0 ? reduceGraph(runId, graphEvents) : null;
+  const stopEv = graphState?.stop ?? null;
+
+  const isManagedByUi = activeInfo !== undefined;
+  const cliLooksRunning =
+    !isManagedByUi &&
+    runStart !== undefined &&
+    runEnd === undefined &&
+    stopEv === null &&
+    latestMtimeMs > 0 &&
+    Date.now() - latestMtimeMs <= ACTIVE_CLI_STALE_MS;
+  const isRunning = isManagedByUi || cliLooksRunning;
+
+  const arch: RunArchitecture | "unknown" =
+    runStart?.arch ?? snapshot?.arch ?? summary?.arch ?? activeInfo?.arch ?? (hasGraph ? "v1" : "unknown");
+  const stopReason = runEnd?.stopReason ?? stopEv?.reason ?? summary?.stopReason;
+  const outcome = runEnd?.outcome ?? stopEv?.outcome ?? summary?.outcome;
+  const status = deriveStatus(isRunning, stopReason, outcome);
+  const { startedAtMs, lastEventTs } = getRunTimestamps(traceEvents, latestMtimeMs, activeInfo);
+  const wallTimeMsOverride = isRunning ? Math.max(0, Date.now() - startedAtMs) : undefined;
+  const metrics = computeRunMetrics(
+    traceEvents,
+    graphEvents.length > 0 ? graphEvents : undefined,
+    wallTimeMsOverride,
+  );
+  const phaseInfo = computeLivePhase(isRunning, arch, traceEvents, graphState, status);
+
+  const stepBashBudget =
+    runStart?.budget.stepBashBudget ?? snapshot?.task.budget.stepBashBudget ?? null;
+  const maxTotalBashCalls =
+    runStart?.budget.maxTotalBashCalls ?? snapshot?.task.budget.maxTotalBashCalls ?? null;
+  const maxWallTimeSec =
+    runStart?.budget.maxWallTimeSec ?? snapshot?.task.budget.maxWallTimeSec ?? null;
+
+  return {
+    runId,
+    arch,
+    status,
+    summary,
+    snapshot,
+    graphState,
+    graphEvents,
+    traceEvents,
+    metrics,
+    liveProgress: {
+      isRunning,
+      isManagedByUi,
+      currentPhase: phaseInfo.currentPhase,
+      currentRound: phaseInfo.currentRound,
+      currentStepId: phaseInfo.currentStepId,
+      currentTurn: phaseInfo.currentTurn,
+      currentStepBashCalls: phaseInfo.currentStepBashCalls,
+      stepBashBudget,
+      totalBashCalls: metrics.totalBashCalls,
+      maxTotalBashCalls,
+      elapsedSec: Math.round(metrics.wallTimeMs / 1000),
+      maxWallTimeSec,
+      lastEventTs,
+    },
+  };
+}
+
+export async function readSpilledOutput(
+  runsDir: string,
+  runId: string,
+  outputRef: string,
+): Promise<SpilledOutputResult> {
+  if (!isSafeRunId(runId)) {
+    throw new UiHttpError(400, "Invalid runId.");
+  }
+  const rawRef = outputRef.trim();
+  if (!rawRef) {
+    throw new UiHttpError(400, "Missing output ref parameter.");
+  }
+  if (rawRef.includes("\\") || rawRef.includes("\0")) {
+    throw new UiHttpError(403, "Invalid output reference path.");
+  }
+
+  let filename = "";
+  const prefix = "/workspace/.tool_outputs/";
+  if (rawRef.startsWith(prefix)) {
+    const rest = rawRef.slice(prefix.length);
+    if (!rest || rest.includes("/") || rest.includes("..")) {
+      throw new UiHttpError(403, "Output reference must point to a single file inside .tool_outputs/.");
+    }
+    filename = rest;
+  } else if (!rawRef.includes("/") && !rawRef.includes("..")) {
+    filename = posix.basename(rawRef);
+  } else {
+    throw new UiHttpError(403, "Output reference must be inside /workspace/.tool_outputs/.");
+  }
+
+  if (!SAFE_ID_RE.test(filename) || filename === "." || filename === "..") {
+    throw new UiHttpError(403, "Invalid output filename.");
+  }
+
+  const rootDir = resolve(runsDir, runId, "workspace", ".tool_outputs");
+  const targetPath = resolve(rootDir, filename);
+  if (!targetPath.startsWith(rootDir + sep)) {
+    throw new UiHttpError(403, "Output reference escapes allowed directory.");
+  }
+
+  if (!existsSync(targetPath)) {
+    throw new UiHttpError(404, `Spilled output not found: ${filename}`);
+  }
+
+  const st = await stat(targetPath);
+  if (!st.isFile()) {
+    throw new UiHttpError(403, "Output reference is not a regular file.");
+  }
+
+  const truncated = st.size > MAX_OUTPUT_READ_BYTES;
+  const readLen = Math.min(st.size, MAX_OUTPUT_READ_BYTES);
+  const fh = await open(targetPath, "r");
+  let content = "";
+  try {
+    const buffer = Buffer.alloc(readLen);
+    await fh.read(buffer, 0, readLen, 0);
+    content = buffer.toString("utf8");
+  } finally {
+    await fh.close();
+  }
+
+  return {
+    ref: `${prefix}${filename}`,
+    filename,
+    sizeBytes: st.size,
+    truncated,
+    content,
+  };
+}
+
+export async function listConfigs(configsDir: string): Promise<UiConfigsResponse> {
+  const tasks: UiConfigTaskEntry[] = [];
+  const models: UiConfigModelEntry[] = [];
+  const absConfigsDir = resolve(configsDir);
+
+  if (!existsSync(absConfigsDir)) {
+    return { configsDir: absConfigsDir, tasks, models };
+  }
+
+  const entries = await readdir(absConfigsDir, { withFileTypes: true });
+  const files = entries
+    .filter((e) => e.isFile() && e.name.endsWith(".json"))
+    .map((e) => e.name)
+    .sort((a, b) => {
+      const aLocal = a.endsWith(".local.json");
+      const bLocal = b.endsWith(".local.json");
+      if (aLocal !== bLocal) return aLocal ? -1 : 1;
+      return a.localeCompare(b);
+    });
+
+  for (const file of files) {
+    const fullPath = join(absConfigsDir, file);
+    const parsed = await readJsonFileSafe<Record<string, unknown>>(fullPath);
+    if (!parsed || typeof parsed !== "object") continue;
+
+    if (
+      typeof parsed.objective === "string" &&
+      parsed.target &&
+      typeof parsed.target === "object"
+    ) {
+      const t = parsed as unknown as TaskConfig;
+      tasks.push({
+        file,
+        taskId: typeof t.taskId === "string" ? t.taskId : file.replace(/\.json$/i, ""),
+        objective: t.objective,
+        target: t.target,
+        budget: t.budget ?? {},
+        ...(t.sandbox?.image ? { sandboxImage: t.sandbox.image } : {}),
+      });
+      continue;
+    }
+
+    if (typeof parsed.profileId === "string" && typeof parsed.modelId === "string") {
+      const m = parsed as unknown as ModelProfile;
+      const apiKeyEnv =
+        typeof m.apiKeyEnv === "string" && m.apiKeyEnv.trim() ? m.apiKeyEnv.trim() : undefined;
+      const apiKeySet = apiKeyEnv ? Boolean(process.env[apiKeyEnv]) : true;
+      models.push({
+        file,
+        profileId: m.profileId,
+        mode: m.mode,
+        provider: String(m.provider ?? "unknown"),
+        modelId: m.modelId,
+        ...(apiKeyEnv ? { apiKeyEnv } : {}),
+        apiKeySet,
+      });
+    }
+  }
+
+  return { configsDir: absConfigsDir, tasks, models };
+}

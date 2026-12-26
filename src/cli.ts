@@ -8,6 +8,7 @@ import { formatCompareReport, formatInspectReport } from "./inspect/formatter.js
 import { computeRunMetrics } from "./inspect/metrics.js";
 import { runBaseline } from "./modes/baseline.js";
 import { readTraceEvents } from "./trace/collector.js";
+import { startUiServer } from "./ui/server.js";
 
 function getFlag(args: string[], name: string): string | undefined {
   const idx = args.indexOf(name);
@@ -24,7 +25,8 @@ function printUsage(): void {
   drink run-v1       --task <task.json> --model <model_profile.json> [--runs-dir <dir>] [--run-id <id>] [--keep-container] [--overwrite]
   drink run-baseline --task <task.json> --model <model_profile.json> [--runs-dir <dir>] [--run-id <id>] [--keep-container] [--overwrite]
   drink inspect      <runDir>
-  drink compare      <v1RunDir> <baselineRunDir>`);
+  drink compare      <v1RunDir> <baselineRunDir>
+  drink ui           [--port <port>] [--host <host>] [--runs-dir <dir>] [--configs-dir <dir>]`);
 }
 
 async function main(): Promise<void> {
@@ -123,6 +125,40 @@ async function main(): Promise<void> {
     const baseEnd = [...baseTrace].reverse().find((e) => e.type === "run_end");
 
     console.log(formatCompareReport(v1Dir, v1Metrics, baseDir, baseMetrics, v1End, baseEnd));
+    return;
+  }
+
+  if (cmd === "ui") {
+    const host = getFlag(args, "--host") ?? "127.0.0.1";
+    const portArg = getFlag(args, "--port");
+    let port = 3000;
+    if (portArg !== undefined) {
+      const parsed = Number(portArg);
+      if (!Number.isInteger(parsed) || parsed < 0 || parsed > 65535) {
+        console.error(`Error: invalid --port value "${portArg}".`);
+        process.exitCode = 1;
+        return;
+      }
+      port = parsed;
+    }
+    const runsDir = getFlag(args, "--runs-dir") ?? "runs";
+    const configsDir = getFlag(args, "--configs-dir") ?? "configs";
+
+    const handle = await startUiServer({ host, port, runsDir, configsDir });
+    console.log(`Drink UI running at ${handle.url}`);
+    console.log(`  runsDir:    ${resolve(runsDir)}`);
+    console.log(`  configsDir: ${resolve(configsDir)}`);
+    console.log(`Press Ctrl+C to stop.`);
+
+    await new Promise<void>((resolvePromise) => {
+      const shutdown = () => {
+        process.removeListener("SIGINT", shutdown);
+        process.removeListener("SIGTERM", shutdown);
+        handle.close().finally(() => resolvePromise());
+      };
+      process.once("SIGINT", shutdown);
+      process.once("SIGTERM", shutdown);
+    });
     return;
   }
 

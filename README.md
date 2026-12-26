@@ -87,9 +87,12 @@ node dist/cli.js inspect runs/demo-v1
 
 # 生成 V1 vs 裸 pi 双臂结构性对比表
 node dist/cli.js compare runs/demo-v1 runs/demo-base
+
+# 启动零依赖本地实时进度控制台（可选，默认监听 http://127.0.0.1:3000）
+node dist/cli.js ui --port 3000
 ```
 
-常用参数：`--runs-dir <dir>`（默认 `runs`）、`--run-id <id>`、`--keep-container`（结束时保留容器用于排错）、`--overwrite`（覆盖已有同名运行目录，默认拒绝续写以防污染对照数据）。`inspect` 输出基于 `trace.jsonl` 的紧凑 `Action Timeline`（V1 与基线均可见关键 `bash` 步骤，被拦截动作标为 `BLOCKED`）以及 `stop` 事件的 `supportingFactIds`；`compare` 展示 `stopReason (outcome)`、`bashCallsPerMin`、`dPromptTokens`（含缓存完整提示词增量）、`uncachedTokens (input+output)`、`cacheReadTokens`、双臂最终 `Final Summaries`，并区分 `decideLlmCalls` 与 `executeOrBaseLlmCalls`。
+常用参数：`--runs-dir <dir>`（默认 `runs`）、`--run-id <id>`、`--keep-container`（结束时保留容器用于排错）、`--overwrite`（覆盖已有同名运行目录，默认拒绝续写以防污染对照数据）。`ui` 支持 `--host`、`--port`、`--runs-dir`、`--configs-dir`，纯 `node:http` 零额外依赖、离线可用，可实时观测 FGS 因果图、条件化 Fact、执行进度流与 `.tool_outputs/` 原文并直接发起/中止运行（不侵入核心循环与 CLI）。`inspect` 输出基于 `trace.jsonl` 的紧凑 `Action Timeline`（V1 与基线均可见关键 `bash` 步骤，被拦截动作标为 `BLOCKED`）以及 `stop` 事件的 `supportingFactIds`；`compare` 展示 `stopReason (outcome)`、`bashCallsPerMin`、`dPromptTokens`（含缓存完整提示词增量）、`uncachedTokens (input+output)`、`cacheReadTokens`、双臂最终 `Final Summaries`，并区分 `decideLlmCalls` 与 `executeOrBaseLlmCalls`。
 
 ---
 
