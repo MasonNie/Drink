@@ -141,6 +141,7 @@ export function computeRunMetrics(
   const totalBashCalls = bashEvents.length;
   const repeatBashCalls = bashEvents.filter((t) => t.repeat).length;
   const actionRepeatRate = totalBashCalls > 0 ? repeatBashCalls / totalBashCalls : null;
+  const operatorHintCount = traceEvents.filter((e) => e.type === "operator_hint").length;
 
   let wallTimeMs = wallTimeMsOverride ?? 0;
   if (wallTimeMsOverride === undefined && traceEvents.length >= 2) {
@@ -176,6 +177,7 @@ export function computeRunMetrics(
     totalBashCalls,
     repeatBashCalls,
     actionRepeatRate,
+    operatorHintCount,
     wallTimeMs,
   };
 }

@@ -1,14 +1,22 @@
 import type { BudgetConfig } from "../types/config.js";
-import type { DecideProjection, GraphState } from "../types/graph.js";
+import type { DecideProjection, GraphState, OperatorHintNode } from "../types/graph.js";
 import type { BudgetSnapshot } from "../types/runtime.js";
 
 function formatDuration(ms: number): string {
   return ms >= 1000 ? `${(ms / 1000).toFixed(1)}s` : `${ms}ms`;
 }
 
+function formatHintLine(h: OperatorHintNode): string {
+  const meta = [`R${h.outerRound}`];
+  if (h.stepId) meta.push(`step=${h.stepId}`);
+  if (h.replanNow) meta.push("replan=true");
+  return `- Operator Hint [${h.hintId}] (${meta.join(", ")}): ${h.text}`;
+}
+
 /**
  * Build a clean, bounded text projection of the FGS graph for Decide.
- * Contains Goal + append-only Graph History (Steps with inline Facts) + Budget + Instructions.
+ * Contains Goal + append-only Graph History (Steps with inline Facts & chronological Operator Hints)
+ * + Budget + Instructions.
  * Dynamic Budget is placed at the bottom so the leading prefix stays cache-stable across rounds.
  * Never includes Execute transcripts or raw long bash outputs.
  */
@@ -36,6 +44,22 @@ export function projectGraphForDecide(
   lines.push("");
   lines.push("# Graph History");
   const renderedFactIds = new Set<string>();
+  const hintsByAnchor = new Map<string, OperatorHintNode[]>();
+  const unanchoredHints: OperatorHintNode[] = [];
+  for (const hintId of state.hintOrder) {
+    const hint = state.hints[hintId];
+    if (!hint) continue;
+    if (hint.afterStepId) {
+      const bucket = hintsByAnchor.get(hint.afterStepId);
+      if (bucket) bucket.push(hint);
+      else hintsByAnchor.set(hint.afterStepId, [hint]);
+    } else {
+      unanchoredHints.push(hint);
+    }
+  }
+  for (const hint of unanchoredHints) {
+    lines.push(formatHintLine(hint));
+  }
 
   for (const stepId of state.stepOrder) {
     const step = state.steps[stepId];
@@ -85,6 +109,12 @@ export function projectGraphForDecide(
       lines.push(`    - untestedVariants: ${fact.untestedVariants.join(" | ")}`);
       if (fact.evidenceRefs && fact.evidenceRefs.length > 0) {
         lines.push(`    - evidenceRefs: ${fact.evidenceRefs.join(", ")}`);
+      }
+    }
+    const anchoredHints = hintsByAnchor.get(stepId);
+    if (anchoredHints) {
+      for (const hint of anchoredHints) {
+        lines.push(formatHintLine(hint));
       }
     }
   }
@@ -150,6 +180,12 @@ export function projectGraphForDecide(
   lines.push(
     "- Call EXACTLY ONE tool: `plan_step` to dispatch the next Step, OR `stop_task` if the objective is achieved, exhausted, or blocked. Use `outcome=\"achieved\"` ONLY when existing Fact `rawObservation`(s) directly prove `# Goal`: cite those exact `supportingFactIds`, include the verbatim observed proof in `summary`, and stop immediately.",
   );
+  if (state.hintOrder.length > 0) {
+    const latestHintId = state.hintOrder[state.hintOrder.length - 1]!;
+    lines.push(
+      `- Operator hint(s) are present in \`# Graph History\` (latest: \`${latestHintId}\`). Treat them as high-priority steering and align the next \`plan_step\` accordingly unless directly contradicted by a verified \`rawObservation\`.`,
+    );
+  }
 
   const renderedPrompt = lines.join("\n");
   return {
@@ -232,6 +268,15 @@ export function formatGraphForQuery(
         if (!s) continue;
         lines.push(`- [${s.stepId}] status=${s.status} objective=${s.objective} facts=[${s.factIds.join(",")}]`);
       }
+    }
+  }
+
+  if (kind === "all" && state.hintOrder.length > 0) {
+    lines.push(`## Operator Hints (${state.hintOrder.length})`);
+    for (const id of state.hintOrder) {
+      const h = state.hints[id];
+      if (!h) continue;
+      lines.push(formatHintLine(h));
     }
   }
 

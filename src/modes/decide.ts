@@ -19,6 +19,7 @@ const DECIDE_SYSTEM_PROMPT = [
   "2. Reflect on overall progress, remaining budget, and step durations. If the goal is not yet achieved and a line of inquiry shows diminishing returns or recurring blockers, consider whether the search has drifted and choose the highest-value next direction.",
   "3. Execute starts with a clean session and automatically sees ONLY the Facts you list in `basedOnFactIds`. Include every prerequisite Fact ID needed for the step (not just the latest one).",
   "4. Call EXACTLY ONE tool per Decide phase: `plan_step` (dispatch next Step) or `stop_task` (only when achieved, genuinely exhausted, or blocked). Declare `outcome: \"achieved\"` ONLY when existing Fact `rawObservation`(s) in `# Graph History` directly prove `# Goal`: cite those exact `supportingFactIds`, include the verbatim observed proof in `summary`, and stop immediately without planning extra steps.",
+  "5. If `# Graph History` contains `Operator Hint` entries, treat them as high-priority operator guidance and align your next `plan_step` with the latest hint unless it is directly contradicted by a verified `rawObservation`.",
 ].join("\n");
 
 export interface RunDecideOptions {

@@ -4,6 +4,7 @@ import type { ResolvedModelConfig, TaskConfig } from "../types/config.js";
 import type { StopReasonKind } from "../types/graph.js";
 import type { RunResult, SandboxExecutor } from "../types/runtime.js";
 import { DefaultBudgetTracker } from "../core/budget.js";
+import { formatOperatorHintMessage, type RunHintChannel } from "../core/hint.js";
 import type { PauseGate } from "../core/pause.js";
 import { prepareRunDir } from "../core/run-dir.js";
 import { computeRunMetrics } from "../inspect/metrics.js";
@@ -57,6 +58,7 @@ export interface RunBaselineOptions {
   overwrite?: boolean;
   signal?: AbortSignal;
   pauseGate?: PauseGate;
+  hintChannel?: RunHintChannel;
   /** Optional sandbox factory override for testing. */
   createSandbox?: (runId: string, hostWorkspaceDir: string) => Promise<SandboxExecutor>;
 }
@@ -170,6 +172,31 @@ export async function runBaseline(
       trace,
       signal: options?.signal,
       ...(options?.pauseGate ? { pauseGate: options.pauseGate } : {}),
+      ...(options?.hintChannel
+        ? {
+            getSteeringMessages: async () => {
+              const hints = options.hintChannel?.drain() ?? [];
+              if (hints.length === 0) return [];
+              for (const h of hints) {
+                await trace.emit({
+                  type: "operator_hint",
+                  hintId: h.hintId,
+                  mode: "baseline",
+                  outerRound: 0,
+                  text: h.text,
+                  replanNow: false,
+                  deliveredVia: "baseline_steering",
+                });
+              }
+              const ts = Date.now();
+              return hints.map((h) => ({
+                role: "user" as const,
+                content: formatOperatorHintMessage(h, "baseline"),
+                timestamp: ts,
+              }));
+            },
+          }
+        : {}),
     });
 
     if (loopRes.aborted) {

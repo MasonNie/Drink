@@ -6,11 +6,17 @@ import { test } from "node:test";
 import type { Usage } from "@earendil-works/pi-ai";
 import { normalizeTaskConfig, resolveModelProfile, validateModelProfile } from "../config/loader.js";
 import { DefaultBudgetTracker } from "../core/budget.js";
+import { RunHintChannel } from "../core/hint.js";
 import { RunPauseController } from "../core/pause.js";
 import { projectGraphForDecide } from "../graph/projection.js";
 import { computeBashSignature, normalizeBashCommand } from "../graph/signature.js";
 import { GraphStore, reduceGraph } from "../graph/store.js";
-import { formatCompareReport, formatInspectReport } from "../inspect/formatter.js";
+import {
+  buildSidecarContextMarkdown,
+  buildStructuredMarkdownReport,
+  formatCompareReport,
+  formatInspectReport,
+} from "../inspect/formatter.js";
 import { computeRunMetrics } from "../inspect/metrics.js";
 import { formatBaselineSummary } from "../modes/baseline.js";
 import { truncateAndSpillOutput } from "../sandbox/truncation.js";
@@ -730,3 +736,218 @@ test("RunPauseController pauses cooperatively, excludes paused time from budget,
   );
 });
 
+test("RunHintChannel, graph hint projection prefix stability, and metrics/reports track operator hints", async () => {
+  const ch = new RunHintChannel();
+  assert.throws(() => ch.enqueue("   "), /empty/);
+  assert.throws(() => ch.enqueue("x".repeat(4001)), /4000/);
+
+  const h1 = ch.enqueue("  Focus on /v2/status  ", false);
+  const h2 = ch.enqueue("Switch direction now", true);
+  assert.equal(h1.hintId, "h001");
+  assert.equal(h1.text, "Focus on /v2/status");
+  assert.equal(h2.hintId, "h002");
+  assert.equal(ch.getPendingCount(), 2);
+  assert.equal(ch.hasReplanPending(), true);
+  const drained = ch.drain();
+  assert.equal(drained.length, 2);
+  assert.equal(ch.hasPending(), false);
+
+  const dir = await mkdtemp(join(tmpdir(), "drink-hint-unit-"));
+  try {
+    const store = new GraphStore(join(dir, "graph.jsonl"), "hint-run");
+    await store.append({
+      type: "goal_init",
+      goalId: "g001",
+      taskId: "t1",
+      objective: "Verify service",
+      target: { name: "svc", endpoints: ["http://127.0.0.1:8080"] },
+    });
+    await store.append({
+      type: "step_planned",
+      stepId: "s001",
+      goalId: "g001",
+      outerRound: 1,
+      objective: "Check /v1",
+      hypothesis: "Test baseline",
+      basedOnFactIds: [],
+    });
+    await store.append({
+      type: "step_completed",
+      stepId: "s001",
+      outerRound: 1,
+      status: "completed",
+      summary: "Checked /v1",
+      factIds: [],
+      attempts: [],
+    });
+    await store.append({
+      type: "operator_hint",
+      hintId: "h001",
+      outerRound: 1,
+      stepId: "s001",
+      text: "Check /v2/status next",
+      replanNow: true,
+      deliveredVia: "execute_replan",
+    });
+
+    const p1 = projectGraphForDecide(
+      store.getState(),
+      { startedAtMs: 0, elapsedMs: 1000, outerRounds: 1, totalBashCalls: 1, totalTokens: 100, exceeded: false },
+      { maxWallTimeSec: 60 },
+    );
+    assert.ok(p1.renderedPrompt.includes("Operator Hint [h001]"));
+    assert.ok(p1.renderedPrompt.includes("Check /v2/status next"));
+    assert.ok(p1.renderedPrompt.includes("latest: `h001`"));
+
+    const prefix1 = p1.renderedPrompt.slice(0, p1.renderedPrompt.indexOf("\n# Budget"));
+
+    // Add step s002 and verify the earlier # Graph History prefix up through h001 is byte-identical
+    await store.append({
+      type: "step_planned",
+      stepId: "s002",
+      goalId: "g001",
+      outerRound: 2,
+      objective: "Check /v2/status",
+      hypothesis: "Follow hint",
+      basedOnFactIds: [],
+    });
+    await store.append({
+      type: "step_completed",
+      stepId: "s002",
+      outerRound: 2,
+      status: "completed",
+      summary: "Checked /v2/status",
+      factIds: [],
+      attempts: [],
+    });
+    const replayed = reduceGraph("hint-run", store.getEvents());
+    assert.equal(replayed.hintOrder.length, 1);
+    assert.equal(replayed.hints.h001?.afterStepId, "s001");
+
+    const p2 = projectGraphForDecide(
+      replayed,
+      { startedAtMs: 0, elapsedMs: 2000, outerRounds: 2, totalBashCalls: 2, totalTokens: 200, exceeded: false },
+      { maxWallTimeSec: 60 },
+    );
+    assert.ok(p2.renderedPrompt.startsWith(prefix1));
+
+    const trace: TraceEvent[] = [
+      {
+        seq: 1,
+        ts: "2026-12-26T00:00:00.000Z",
+        runId: "hint-run",
+        arch: "v1",
+        type: "run_start",
+        taskId: "t1",
+        modelProfileId: "m1",
+        provider: "p1",
+        modelId: "mod1",
+        budget: { maxWallTimeSec: 60 },
+        truncationEnabled: true,
+        truncationMaxLines: 120,
+      },
+      {
+        seq: 2,
+        ts: "2026-12-26T00:00:01.000Z",
+        runId: "hint-run",
+        arch: "v1",
+        type: "operator_hint",
+        hintId: "h001",
+        mode: "execute",
+        outerRound: 1,
+        stepId: "s001",
+        text: "Check /v2/status next",
+        replanNow: true,
+        deliveredVia: "execute_replan",
+      },
+    ];
+    const v1Metrics = computeRunMetrics(trace, store.getEvents(), 1000);
+    const baseMetrics = computeRunMetrics([trace[0]!], undefined, 1000);
+    assert.equal(v1Metrics.operatorHintCount, 1);
+    assert.equal(baseMetrics.operatorHintCount, 0);
+
+    const inspectText = formatInspectReport(dir, trace, v1Metrics, store.getEvents());
+    assert.ok(inspectText.includes("- operatorHints: 1"));
+    assert.ok(inspectText.includes("## Operator Hints"));
+    assert.ok(inspectText.includes("Check /v2/status next"));
+
+    const compareText = formatCompareReport("v1", v1Metrics, "base", baseMetrics);
+    assert.ok(compareText.includes("operatorHints"));
+    assert.ok(compareText.includes("Note on operatorHints:"));
+
+    await store.append({
+      type: "fact_recorded",
+      factId: "f001",
+      stepId: "s002",
+      outerRound: 2,
+      claim: "Endpoint /v2/status responded 200 OK",
+      condition: "GET /v2/status without auth",
+      rawObservation: "HTTP/1.1 200 OK ok",
+      untestedVariants: ["POST /v2/status"],
+      evidenceRefs: ["/workspace/.tool_outputs/0001_a.log"],
+    });
+    await store.append({
+      type: "stop",
+      reason: "decider_stop",
+      outcome: "achieved",
+      summary: "Verified /v2/status successfully",
+      supportingFactIds: ["f001"],
+      outerRoundsCompleted: 2,
+      totalTokensUsed: 500,
+    });
+    const fullState = reduceGraph("hint-run", store.getEvents());
+    const reportMd = buildStructuredMarkdownReport({
+      runId: "hint-run",
+      arch: "v1",
+      status: "achieved",
+      objective: "Verify service",
+      target: { name: "svc", endpoints: ["http://127.0.0.1:8080"], notes: "demo note" },
+      sandboxImage: "drink-kali-slim:latest",
+      modelLabel: "p1/mod1",
+      summary: "Verified /v2/status successfully",
+      stopReason: "decider_stop",
+      outcome: "achieved",
+      supportingFactIds: ["f001"],
+      metrics: v1Metrics,
+      graphState: fullState,
+      traceEvents: trace,
+    });
+    assert.ok(reportMd.includes("# Drink 运行报告：hint-run"));
+    assert.ok(reportMd.includes("## 1. 任务目标与环境"));
+    assert.ok(reportMd.includes("## 2. 最终结论与支撑证据"));
+    assert.ok(reportMd.includes("## 3. 已验证事实清单（FGS Facts）"));
+    assert.ok(reportMd.includes("[f001] Endpoint /v2/status responded 200 OK"));
+    assert.ok(reportMd.includes("## 4. 探索步骤回顾（Steps）"));
+    assert.ok(reportMd.includes("## 5. 关键执行时间线（Bash Actions）"));
+    assert.ok(reportMd.includes("## 6. 人工介入记录（Operator Hints）"));
+    assert.ok(reportMd.includes("Check /v2/status next"));
+
+    const liveSidecar = buildSidecarContextMarkdown(
+      {
+        runId: "hint-run",
+        arch: "v1",
+        status: "running",
+        metrics: v1Metrics,
+        graphState: fullState,
+        traceEvents: trace,
+        liveProgress: {
+          isRunning: true,
+          isPaused: false,
+          currentPhase: "Execute · s002 t=2",
+          elapsedSec: 12,
+          maxWallTimeSec: 60,
+          currentStepId: "s002",
+          currentStepBashCalls: 2,
+          stepBashBudget: 15,
+          pendingHints: [{ hintId: "h002", text: "Wait check header", replanNow: false }],
+        },
+      },
+      300,
+    );
+    assert.ok(liveSidecar.includes("## 实时运行状态"));
+    assert.ok(liveSidecar.includes("[context truncated for brevity]"));
+    assert.ok(liveSidecar.length <= 360);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

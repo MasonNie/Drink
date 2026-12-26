@@ -350,6 +350,14 @@ test("UI server serves offline HTML with valid JS, lists/inspects live & done ru
       assert.ok(html.includes("cfgTaskId"));
       assert.ok(html.includes("cfgSaveTask"));
       assert.ok(html.includes("复用配置"));
+      assert.ok(html.includes("hintDock"));
+      assert.ok(html.includes("hintInput"));
+      assert.ok(html.includes("hintReplanNow"));
+      assert.ok(html.includes("btnSendHint"));
+      assert.ok(html.includes("reportModal"));
+      assert.ok(html.includes("btnExportReport"));
+      assert.ok(html.includes("btnDockModeAsk"));
+      assert.ok(html.includes("btnDockModeHint"));
       assert.ok(!html.includes("fonts.googleapis"));
       assert.ok(!html.includes("cdn.jsdelivr"));
       assert.ok(!html.includes("unpkg.com"));
@@ -1255,4 +1263,772 @@ test("UI launches tasks directly from built-in templates and saves independent p
   }
 });
 
+test("UI injects live operator hints without pausing (Baseline steering and V1 replanNow)", async () => {
+  const root = await mkdtemp(join(tmpdir(), "drink-ui-hint-"));
+  const runsDir = join(root, "runs");
+  const configsDir = join(root, "configs");
+  const envFile = join(root, ".env.local");
+  await mkdir(runsDir, { recursive: true });
+  await mkdir(configsDir, { recursive: true });
+
+  const capturedBodies: string[] = [];
+  let mode: "baseline" | "v1" = "baseline";
+  let reqIdx = 0;
+  let bashCallCount = 0;
+  let toolStarted = false;
+  let releaseTool: () => void = () => {};
+  let toolGate = new Promise<void>((r) => {
+    releaseTool = r;
+  });
+
+  function sendSseToolCall(
+    res: import("node:http").ServerResponse,
+    id: string,
+    callId: string,
+    name: string,
+    args: Record<string, unknown>,
+  ) {
+    const chunks = [
+      {
+        id,
+        object: "chat.completion.chunk",
+        created: Math.floor(Date.now() / 1000),
+        model: "hint-model",
+        choices: [
+          {
+            index: 0,
+            delta: {
+              role: "assistant",
+              tool_calls: [{ index: 0, id: callId, type: "function", function: { name, arguments: "" } }],
+            },
+            finish_reason: null,
+          },
+        ],
+      },
+      {
+        id,
+        object: "chat.completion.chunk",
+        created: Math.floor(Date.now() / 1000),
+        model: "hint-model",
+        choices: [
+          {
+            index: 0,
+            delta: {
+              tool_calls: [{ index: 0, function: { arguments: JSON.stringify(args) } }],
+            },
+            finish_reason: null,
+          },
+        ],
+      },
+      {
+        id,
+        object: "chat.completion.chunk",
+        created: Math.floor(Date.now() / 1000),
+        model: "hint-model",
+        choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }],
+        usage: { prompt_tokens: 15, completion_tokens: 8, total_tokens: 23 },
+      },
+    ];
+    for (const c of chunks) res.write(`data: ${JSON.stringify(c)}\n\n`);
+    res.end("data: [DONE]\n\n");
+  }
+
+  function sendSseText(res: import("node:http").ServerResponse, id: string, text: string) {
+    const chunks = [
+      {
+        id,
+        object: "chat.completion.chunk",
+        created: Math.floor(Date.now() / 1000),
+        model: "hint-model",
+        choices: [{ index: 0, delta: { role: "assistant", content: text }, finish_reason: null }],
+      },
+      {
+        id,
+        object: "chat.completion.chunk",
+        created: Math.floor(Date.now() / 1000),
+        model: "hint-model",
+        choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
+        usage: { prompt_tokens: 15, completion_tokens: 4, total_tokens: 19 },
+      },
+    ];
+    for (const c of chunks) res.write(`data: ${JSON.stringify(c)}\n\n`);
+    res.end("data: [DONE]\n\n");
+  }
+
+  const mockLlm = createServer((req, res) => {
+    if (req.url === "/v1/chat/completions" && req.method === "POST") {
+      const chunks: Buffer[] = [];
+      req.on("data", (c: Buffer) => chunks.push(c));
+      req.on("end", () => {
+        const bodyStr = Buffer.concat(chunks).toString("utf8");
+        capturedBodies.push(bodyStr);
+        reqIdx += 1;
+        res.writeHead(200, { "content-type": "text/event-stream; charset=utf-8" });
+
+        if (mode === "baseline") {
+          if (reqIdx === 1) {
+            sendSseToolCall(res, "b-1", "call-b1", "bash", { command: "echo baseline-step-1" });
+            return;
+          }
+          sendSseText(res, `b-${reqIdx}`, "BASELINE_DONE");
+          return;
+        }
+
+        // V1 mode:
+        // 1: Decide R1 -> plan_step s001
+        // 2: Execute s001 -> bash #1 (held while replanNow hint is sent)
+        // 3: Execute s001 CONCLUDE -> submit_fact(finishStep: true)
+        // 4: Decide R2 -> stop_task(achieved) citing f001
+        if (reqIdx === 1) {
+          sendSseToolCall(res, "v-1", "call-v1", "plan_step", {
+            objective: "Check /v1",
+            hypothesis: "Start initial check",
+            basedOnFactIds: [],
+          });
+          return;
+        }
+        if (reqIdx === 2) {
+          sendSseToolCall(res, "v-2", "call-v2", "bash", { command: "echo initial-check" });
+          return;
+        }
+        if (reqIdx === 3) {
+          sendSseToolCall(res, "v-3", "call-v3", "submit_fact", {
+            claim: "Initial check ran before replan",
+            condition: "GET /v1 unauthenticated",
+            rawObservation: "echo initial-check returned ok",
+            untestedVariants: ["GET /v2 endpoint"],
+            finishStep: true,
+          });
+          return;
+        }
+        sendSseToolCall(res, `v-${reqIdx}`, `call-v${reqIdx}`, "stop_task", {
+          outcome: "achieved",
+          summary: "Received replan hint and wrapped up cleanly with f001",
+          supportingFactIds: ["f001"],
+        });
+      });
+      return;
+    }
+    res.writeHead(404);
+    res.end("not found");
+  });
+  await new Promise<void>((resolve) => mockLlm.listen(0, "127.0.0.1", resolve));
+  const mockPort = (mockLlm.address() as AddressInfo).port;
+
+  await writeFile(
+    join(configsDir, "hint-task.local.json"),
+    JSON.stringify({
+      taskId: "hint-task",
+      objective: "Verify live hints",
+      target: { name: "local", endpoints: ["http://127.0.0.1:8080"] },
+      sandbox: { image: "fake" },
+      budget: { maxWallTimeSec: 60, stepBashBudget: 10 },
+    }),
+    "utf8",
+  );
+  await writeFile(
+    join(configsDir, "hint-model.local.json"),
+    JSON.stringify({
+      profileId: "hint-profile",
+      mode: "custom",
+      provider: "mock-hint",
+      modelId: "hint-model",
+      api: "openai-completions",
+      baseUrl: `http://127.0.0.1:${mockPort}/v1`,
+      contextWindow: 32000,
+      maxTokens: 1024,
+    }),
+    "utf8",
+  );
+
+  const handle = await startUiServer({
+    host: "127.0.0.1",
+    port: 0,
+    runsDir,
+    configsDir,
+    envFile,
+    createSandbox: async (_runId, hostWorkspaceDir) => ({
+      containerId: "fake-hint-container",
+      hostWorkspaceDir,
+      containerWorkspaceDir: "/workspace",
+      config: { image: "fake" },
+      execBash: async (command) => {
+        bashCallCount += 1;
+        toolStarted = true;
+        await toolGate;
+        return {
+          command,
+          stdout: "ok\n",
+          stderr: "",
+          combinedOutput: "ok\n",
+          exitCode: 0,
+          timedOut: false,
+          durationMs: 5,
+        };
+      },
+      dispose: async () => {},
+    }),
+  });
+
+  async function waitForStatus(runId: string, targets: string[]) {
+    for (let i = 0; i < 80; i += 1) {
+      const r = await fetch(handle.url + "/api/runs/" + encodeURIComponent(runId));
+      if (r.status === 200) {
+        const j = (await r.json()) as {
+          status: string;
+          metrics: { operatorHintCount?: number };
+          traceEvents: Array<{ type: string; deliveredVia?: string; replanNow?: boolean; text?: string }>;
+          graphEvents: Array<{ type: string; deliveredVia?: string; replanNow?: boolean; text?: string }>;
+        };
+        if (targets.includes(j.status)) return j;
+      }
+      await new Promise((res) => setTimeout(res, 25));
+    }
+    throw new Error(`Timed out waiting for ${runId} status in ${targets.join(",")}`);
+  }
+
+  try {
+    // 404 on unknown run
+    const missingRes = await fetch(handle.url + "/api/runs/no-such-run/hint", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ text: "hello" }),
+    });
+    assert.equal(missingRes.status, 404);
+
+    // 1. Baseline arm: inject steering hint while bash #1 is running (no pause)
+    mode = "baseline";
+    reqIdx = 0;
+    bashCallCount = 0;
+    capturedBodies.length = 0;
+    toolStarted = false;
+    toolGate = new Promise<void>((r) => {
+      releaseTool = r;
+    });
+
+    const startBase = await fetch(handle.url + "/api/runs/start", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        arch: "baseline",
+        taskFile: "hint-task.local.json",
+        modelFile: "hint-model.local.json",
+        runId: "hint-base-1",
+      }),
+    });
+    assert.equal(startBase.status, 202);
+
+    for (let i = 0; i < 80 && !toolStarted; i += 1) {
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    assert.equal(toolStarted, true);
+
+    const emptyHint = await fetch(handle.url + "/api/runs/hint-base-1/hint", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ text: "   " }),
+    });
+    assert.equal(emptyHint.status, 400);
+
+    const baseHintRes = await fetch(handle.url + "/api/runs/hint-base-1/hint", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ text: "Check /healthz directly" }),
+    });
+    assert.equal(baseHintRes.status, 200);
+    releaseTool();
+
+    const baseDone = await waitForStatus("hint-base-1", ["completed"]);
+    assert.equal(baseDone.metrics.operatorHintCount, 1);
+    assert.ok(capturedBodies.length >= 2);
+    assert.ok(capturedBodies[1]!.includes("[OPERATOR HINT h001]"));
+    assert.ok(capturedBodies[1]!.includes("Check /healthz directly"));
+    assert.ok(
+      baseDone.traceEvents.some(
+        (e) => e.type === "operator_hint" && e.deliveredVia === "baseline_steering",
+      ),
+    );
+
+    // 2. V1 arm: inject replanNow hint while Execute s001 bash #1 is running
+    mode = "v1";
+    reqIdx = 0;
+    bashCallCount = 0;
+    capturedBodies.length = 0;
+    toolStarted = false;
+    toolGate = new Promise<void>((r) => {
+      releaseTool = r;
+    });
+
+    const startV1 = await fetch(handle.url + "/api/runs/start", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        arch: "v1",
+        taskFile: "hint-task.local.json",
+        modelFile: "hint-model.local.json",
+        runId: "hint-v1-1",
+      }),
+    });
+    assert.equal(startV1.status, 202);
+
+    for (let i = 0; i < 80 && !toolStarted; i += 1) {
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    assert.equal(toolStarted, true);
+
+    const v1HintRes = await fetch(handle.url + "/api/runs/hint-v1-1/hint", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ text: "Pivot to /v2 endpoint", replanNow: true }),
+    });
+    assert.equal(v1HintRes.status, 200);
+    releaseTool();
+
+    const v1Done = await waitForStatus("hint-v1-1", ["achieved"]);
+    assert.equal(bashCallCount, 1, "replanNow should stop exploration after the current bash call");
+    assert.equal(v1Done.metrics.operatorHintCount, 1);
+    assert.ok(capturedBodies.length >= 4, `expected >= 4 LLM requests, got ${capturedBodies.length}`);
+    assert.ok(capturedBodies[2]!.includes("[CONCLUDE PHASE]"));
+    assert.ok(capturedBodies[2]!.includes("immediate replanning"));
+    assert.ok(capturedBodies[3]!.includes("Operator Hint [h001]"));
+    assert.ok(capturedBodies[3]!.includes("Pivot to /v2 endpoint"));
+    assert.ok(
+      v1Done.graphEvents.some(
+        (e) => e.type === "operator_hint" && e.deliveredVia === "execute_replan" && e.replanNow === true,
+      ),
+    );
+    assert.ok(
+      v1Done.traceEvents.some(
+        (e) => e.type === "operator_hint" && e.deliveredVia === "execute_replan" && e.replanNow === true,
+      ),
+    );
+  } finally {
+    releaseTool();
+    await handle.close();
+    mockLlm.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("UI exports structured Markdown report and serves isolated sidecar Q&A chat (running and finished)", async () => {
+  const root = await mkdtemp(join(tmpdir(), "drink-ui-chat-"));
+  const runsDir = join(root, "runs");
+  const configsDir = join(root, "configs");
+  const envFile = join(root, ".env.local");
+  await mkdir(runsDir, { recursive: true });
+  await mkdir(configsDir, { recursive: true });
+
+  const capturedChatBodies: string[] = [];
+  let runReqIdx = 0;
+  let toolStarted = false;
+  let releaseTool: () => void = () => {};
+  const toolGate = new Promise<void>((r) => {
+    releaseTool = r;
+  });
+
+  function sendSseText(res: import("node:http").ServerResponse, id: string, text: string) {
+    const chunks = [
+      {
+        id,
+        object: "chat.completion.chunk",
+        created: Math.floor(Date.now() / 1000),
+        model: "chat-model",
+        choices: [{ index: 0, delta: { role: "assistant", content: text }, finish_reason: null }],
+      },
+      {
+        id,
+        object: "chat.completion.chunk",
+        created: Math.floor(Date.now() / 1000),
+        model: "chat-model",
+        choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
+        usage: { prompt_tokens: 20, completion_tokens: 6, total_tokens: 26 },
+      },
+    ];
+    for (const c of chunks) res.write(`data: ${JSON.stringify(c)}\n\n`);
+    res.end("data: [DONE]\n\n");
+  }
+
+  function sendSseToolCall(
+    res: import("node:http").ServerResponse,
+    id: string,
+    callId: string,
+    name: string,
+    args: Record<string, unknown>,
+  ) {
+    const chunks = [
+      {
+        id,
+        object: "chat.completion.chunk",
+        created: Math.floor(Date.now() / 1000),
+        model: "chat-model",
+        choices: [
+          {
+            index: 0,
+            delta: {
+              role: "assistant",
+              tool_calls: [{ index: 0, id: callId, type: "function", function: { name, arguments: "" } }],
+            },
+            finish_reason: null,
+          },
+        ],
+      },
+      {
+        id,
+        object: "chat.completion.chunk",
+        created: Math.floor(Date.now() / 1000),
+        model: "chat-model",
+        choices: [
+          {
+            index: 0,
+            delta: { tool_calls: [{ index: 0, function: { arguments: JSON.stringify(args) } }] },
+            finish_reason: null,
+          },
+        ],
+      },
+      {
+        id,
+        object: "chat.completion.chunk",
+        created: Math.floor(Date.now() / 1000),
+        model: "chat-model",
+        choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }],
+        usage: { prompt_tokens: 15, completion_tokens: 5, total_tokens: 20 },
+      },
+    ];
+    for (const c of chunks) res.write(`data: ${JSON.stringify(c)}\n\n`);
+    res.end("data: [DONE]\n\n");
+  }
+
+  const mockLlm = createServer((req, res) => {
+    if (req.url === "/v1/chat/completions" && req.method === "POST") {
+      const chunks: Buffer[] = [];
+      req.on("data", (c: Buffer) => chunks.push(c));
+      req.on("end", () => {
+        const bodyStr = Buffer.concat(chunks).toString("utf8");
+        res.writeHead(200, { "content-type": "text/event-stream; charset=utf-8" });
+        if (bodyStr.includes("read-only sidecar assistant")) {
+          capturedChatBodies.push(bodyStr);
+          sendSseText(res, `sidecar-${capturedChatBodies.length}`, `SIDECAR_REPLY_${capturedChatBodies.length}`);
+          return;
+        }
+        runReqIdx += 1;
+        if (runReqIdx === 1) {
+          sendSseToolCall(res, "r-1", "call-r1", "bash", { command: "echo running-probe" });
+          return;
+        }
+        sendSseText(res, `r-${runReqIdx}`, "RUN_FINISHED");
+      });
+      return;
+    }
+    res.writeHead(404);
+    res.end("not found");
+  });
+  await new Promise<void>((resolve) => mockLlm.listen(0, "127.0.0.1", resolve));
+  const mockPort = (mockLlm.address() as AddressInfo).port;
+
+  await writeFile(
+    join(configsDir, "chat-task.local.json"),
+    JSON.stringify({
+      taskId: "chat-task",
+      objective: "Verify report and sidecar chat",
+      target: { name: "local", endpoints: ["http://127.0.0.1:8080"] },
+      sandbox: { image: "fake" },
+      budget: { maxWallTimeSec: 60 },
+    }),
+    "utf8",
+  );
+  await writeFile(
+    join(configsDir, "chat-model.local.json"),
+    JSON.stringify({
+      profileId: "chat-profile",
+      mode: "custom",
+      provider: "mock-chat",
+      modelId: "chat-model",
+      api: "openai-completions",
+      baseUrl: `http://127.0.0.1:${mockPort}/v1`,
+      contextWindow: 32000,
+      maxTokens: 1024,
+    }),
+    "utf8",
+  );
+
+  // Seed a completed V1 run for report & post-run Q&A testing
+  const doneDir = join(runsDir, "chat-done-v1");
+  await mkdir(doneDir, { recursive: true });
+  await writeJsonl(join(doneDir, "graph.jsonl"), [
+    {
+      seq: 1,
+      ts: "2026-12-26T00:00:00.000Z",
+      runId: "chat-done-v1",
+      type: "goal_init",
+      goalId: "g001",
+      taskId: "chat-task",
+      objective: "Verify /status endpoint health",
+      target: { name: "svc", endpoints: ["http://127.0.0.1:8080"] },
+    },
+    {
+      seq: 2,
+      ts: "2026-12-26T00:00:01.000Z",
+      runId: "chat-done-v1",
+      type: "step_planned",
+      stepId: "s001",
+      goalId: "g001",
+      outerRound: 1,
+      objective: "Probe /status",
+      hypothesis: "Confirm endpoint responds",
+      basedOnFactIds: [],
+    },
+    {
+      seq: 3,
+      ts: "2026-12-26T00:00:02.000Z",
+      runId: "chat-done-v1",
+      type: "fact_recorded",
+      factId: "f001",
+      stepId: "s001",
+      outerRound: 1,
+      claim: "GET /status returned 200 OK",
+      condition: "GET /status unauthenticated",
+      rawObservation: "HTTP/1.1 200 OK {\"ok\":true}",
+      untestedVariants: ["POST /status"],
+    },
+    {
+      seq: 4,
+      ts: "2026-12-26T00:00:03.000Z",
+      runId: "chat-done-v1",
+      type: "step_completed",
+      stepId: "s001",
+      outerRound: 1,
+      status: "completed",
+      summary: "Confirmed /status",
+      factIds: ["f001"],
+      attempts: [],
+    },
+    {
+      seq: 5,
+      ts: "2026-12-26T00:00:04.000Z",
+      runId: "chat-done-v1",
+      type: "stop",
+      reason: "decider_stop",
+      outcome: "achieved",
+      summary: "Endpoint healthy",
+      supportingFactIds: ["f001"],
+      outerRoundsCompleted: 1,
+      totalTokensUsed: 100,
+    },
+  ]);
+  await writeJsonl(join(doneDir, "trace.jsonl"), [
+    {
+      seq: 1,
+      ts: "2026-12-26T00:00:00.000Z",
+      runId: "chat-done-v1",
+      arch: "v1",
+      type: "run_start",
+      taskId: "chat-task",
+      modelProfileId: "chat-profile",
+      provider: "mock-chat",
+      modelId: "chat-model",
+      budget: { maxWallTimeSec: 60 },
+      truncationEnabled: true,
+      truncationMaxLines: 120,
+    },
+    {
+      seq: 2,
+      ts: "2026-12-26T00:00:01.000Z",
+      runId: "chat-done-v1",
+      arch: "v1",
+      type: "llm_call",
+      mode: "decide",
+      outerRound: 1,
+      turnIndex: 1,
+      request: { systemPromptChars: 100, contextMessageCount: 2, contextChars: 200, toolNames: ["plan_step"] },
+      response: { stopReason: "toolUse", textChars: 0, thinkingChars: 0, toolCallCount: 1, toolCallNames: ["plan_step"] },
+      usage: { input: 60, output: 40, cacheRead: 0, cacheWrite: 0, totalTokens: 100, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+      cumulativeTotalTokens: 100,
+      latencyMs: 50,
+    },
+    {
+      seq: 3,
+      ts: "2026-12-26T00:00:04.000Z",
+      runId: "chat-done-v1",
+      arch: "v1",
+      type: "run_end",
+      stopReason: "decider_stop",
+      outcome: "achieved",
+      summary: "Endpoint healthy",
+      metrics: {
+        totalLlmCalls: 1,
+        decideLlmCalls: 1,
+        executeLlmCalls: 0,
+        baselineLlmCalls: 0,
+        totalTokens: 100,
+        totalInputTokens: 60,
+        totalCacheReadTokens: 0,
+        totalOutputTokens: 40,
+        totalUncachedTokens: 100,
+        decideTokens: 100,
+        executeTokens: 0,
+        baselineTokens: 0,
+        decideTokenRatio: 1,
+        totalCostUsd: 0,
+        tokensBeforeFirstValidFact: null,
+        submitFactAttempts: 0,
+        submitFactAccepted: 0,
+        factSubmitAcceptRate: null,
+        factConditionCompleteRate: 1,
+        longOutputCount: 0,
+        postLongOutputContextDeltas: [],
+        totalBashCalls: 0,
+        repeatBashCalls: 0,
+        actionRepeatRate: null,
+        operatorHintCount: 0,
+        wallTimeMs: 4000,
+      },
+    },
+  ]);
+
+  const handle = await startUiServer({
+    host: "127.0.0.1",
+    port: 0,
+    runsDir,
+    configsDir,
+    envFile,
+    createSandbox: async (_runId, hostWorkspaceDir) => ({
+      containerId: "fake-chat-container",
+      hostWorkspaceDir,
+      containerWorkspaceDir: "/workspace",
+      config: { image: "fake" },
+      execBash: async (command) => {
+        toolStarted = true;
+        await toolGate;
+        return {
+          command,
+          stdout: "probe-ok\n",
+          stderr: "",
+          combinedOutput: "probe-ok\n",
+          exitCode: 0,
+          timedOut: false,
+          durationMs: 5,
+        };
+      },
+      dispose: async () => {},
+    }),
+  });
+
+  try {
+    // 1. Report JSON & download attachment
+    const repJsonRes = await fetch(handle.url + "/api/runs/chat-done-v1/report");
+    assert.equal(repJsonRes.status, 200);
+    const repJson = (await repJsonRes.json()) as { filename: string; markdown: string };
+    assert.equal(repJson.filename, "chat-done-v1-report.md");
+    assert.ok(repJson.markdown.includes("GET /status returned 200 OK"));
+    assert.ok(repJson.markdown.includes("f001"));
+
+    const repDlRes = await fetch(handle.url + "/api/runs/chat-done-v1/report?download=1");
+    assert.equal(repDlRes.status, 200);
+    assert.ok((repDlRes.headers.get("content-type") ?? "").includes("text/markdown"));
+    assert.ok((repDlRes.headers.get("content-disposition") ?? "").includes("chat-done-v1-report.md"));
+
+    // 2. Chat error guards
+    const badChat = await fetch(handle.url + "/api/runs/chat-done-v1/chat", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ message: "   " }),
+    });
+    assert.equal(badChat.status, 400);
+
+    const missingChat = await fetch(handle.url + "/api/runs/no-such-run/chat", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ message: "hello" }),
+    });
+    assert.equal(missingChat.status, 404);
+
+    // 3. Finished run sidecar chat (2 turns), verify isolation of trace/graph/metrics
+    const origTrace = await readFile(join(doneDir, "trace.jsonl"), "utf8");
+    const origGraph = await readFile(join(doneDir, "graph.jsonl"), "utf8");
+
+    const c1 = await fetch(handle.url + "/api/runs/chat-done-v1/chat", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ message: "Summarize findings please" }),
+    });
+    assert.equal(c1.status, 200);
+    const c1Json = (await c1.json()) as {
+      assistantMessage: { content: string };
+      messages: Array<{ role: string; content: string }>;
+    };
+    assert.equal(c1Json.assistantMessage.content, "SIDECAR_REPLY_1");
+    assert.equal(c1Json.messages.length, 2);
+    assert.ok(capturedChatBodies[0]!.includes("GET /status returned 200 OK"));
+
+    const c2 = await fetch(handle.url + "/api/runs/chat-done-v1/chat", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ message: "Turn that into bullet points" }),
+    });
+    assert.equal(c2.status, 200);
+    const c2Json = (await c2.json()) as { messages: Array<{ role: string; content: string }> };
+    assert.equal(c2Json.messages.length, 4);
+    assert.ok(capturedChatBodies[1]!.includes("SIDECAR_REPLY_1"));
+    assert.equal(existsSync(join(doneDir, "chat.jsonl")), true);
+
+    assert.equal(await readFile(join(doneDir, "trace.jsonl"), "utf8"), origTrace);
+    assert.equal(await readFile(join(doneDir, "graph.jsonl"), "utf8"), origGraph);
+    const detailAfter = (await (await fetch(handle.url + "/api/runs/chat-done-v1")).json()) as {
+      metrics: { totalTokens: number; operatorHintCount?: number };
+      chatMessages: Array<unknown>;
+    };
+    assert.equal(detailAfter.metrics.totalTokens, 100);
+    assert.equal(detailAfter.metrics.operatorHintCount, 0);
+    assert.equal(detailAfter.chatMessages.length, 4);
+
+    // 4. DELETE chat clears only chat.jsonl
+    const delRes = await fetch(handle.url + "/api/runs/chat-done-v1/chat", { method: "DELETE" });
+    assert.equal(delRes.status, 200);
+    assert.equal(existsSync(join(doneDir, "chat.jsonl")), false);
+    assert.equal(await readFile(join(doneDir, "trace.jsonl"), "utf8"), origTrace);
+
+    // 5. Running task sidecar chat works without blocking or pausing
+    const startLive = await fetch(handle.url + "/api/runs/start", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        arch: "baseline",
+        taskFile: "chat-task.local.json",
+        modelFile: "chat-model.local.json",
+        runId: "chat-live-1",
+      }),
+    });
+    assert.equal(startLive.status, 202);
+    for (let i = 0; i < 80 && !toolStarted; i += 1) {
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    assert.equal(toolStarted, true);
+
+    const liveAsk = await fetch(handle.url + "/api/runs/chat-live-1/chat", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ message: "What is happening right now?" }),
+    });
+    assert.equal(liveAsk.status, 200);
+    assert.ok(capturedChatBodies[2]!.includes("实时运行状态"));
+    releaseTool();
+
+    for (let i = 0; i < 80; i += 1) {
+      const r = await fetch(handle.url + "/api/runs/chat-live-1");
+      if (r.status === 200) {
+        const j = (await r.json()) as { status: string; metrics: { operatorHintCount?: number } };
+        if (j.status === "completed") {
+          assert.equal(j.metrics.operatorHintCount, 0);
+          break;
+        }
+      }
+      await new Promise((res) => setTimeout(res, 25));
+    }
+  } finally {
+    releaseTool();
+    await handle.close();
+    mockLlm.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
 

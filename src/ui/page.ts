@@ -858,6 +858,173 @@ export function renderUiHtml(): string {
     color: var(--text-muted);
     word-break: break-word;
   }
+  .badge.hint {
+    color: #58d1ff;
+    background: rgba(56, 189, 248, 0.14);
+    border-color: rgba(56, 189, 248, 0.42);
+  }
+  .stream-item.hint-item {
+    background: rgba(56, 189, 248, 0.08);
+    border-color: rgba(56, 189, 248, 0.4);
+  }
+  .hint-card {
+    background: rgba(56, 189, 248, 0.08);
+    border: 1px solid rgba(56, 189, 248, 0.38);
+    border-left: 3px solid #38bdf8;
+    border-radius: 6px;
+    padding: 7px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    font-size: 12px;
+  }
+  .hint-dock {
+    display: none;
+    flex-shrink: 0;
+    border-top: 1px solid var(--border);
+    background: var(--bg-elev);
+    padding: 8px 14px;
+  }
+  .hint-dock.open {
+    display: block;
+  }
+  .hint-form {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .hint-input {
+    flex: 1;
+    min-width: 220px;
+    background: var(--bg);
+    border: 1px solid var(--border-strong);
+    border-radius: 6px;
+    padding: 6px 10px;
+    font-size: 12.5px;
+    color: var(--text);
+  }
+  .hint-input:focus {
+    outline: none;
+    border-color: #38bdf8;
+  }
+  .hint-dock-status {
+    margin-top: 5px;
+    font-size: 11px;
+    color: var(--text-muted);
+    min-height: 15px;
+  }
+  .hint-dock-status.ok { color: #58d1ff; }
+  .hint-dock-status.err { color: #ff7b72; }
+  .dock-mode-group {
+    display: inline-flex;
+    align-items: center;
+    background: var(--bg);
+    border: 1px solid var(--border-strong);
+    border-radius: 6px;
+    padding: 2px;
+    gap: 2px;
+    flex-shrink: 0;
+  }
+  .dock-mode-btn {
+    border: none;
+    background: transparent;
+    color: var(--text-dim);
+    font-size: 11.5px;
+    font-weight: 600;
+    padding: 4px 9px;
+    border-radius: 4px;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .dock-mode-btn:hover { color: var(--text); background: var(--bg-hover); }
+  .dock-mode-btn.active {
+    background: rgba(56, 189, 248, 0.2);
+    color: #7dd3fc;
+  }
+  .dock-mode-btn.active.hint-mode {
+    background: rgba(76, 154, 255, 0.22);
+    color: #79b8ff;
+  }
+  .chat-toolbar {
+    padding: 8px 10px;
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+    flex-shrink: 0;
+    background: var(--bg-elev);
+  }
+  .chat-quick-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .chat-meta-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .chat-select {
+    background: var(--bg);
+    border: 1px solid var(--border-strong);
+    border-radius: 6px;
+    padding: 3px 7px;
+    font-size: 11.5px;
+    max-width: 240px;
+  }
+  .chat-list {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .chat-msg {
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 8px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .chat-msg.user {
+    border-left: 3px solid var(--accent);
+    background: rgba(76, 154, 255, 0.06);
+  }
+  .chat-msg.assistant {
+    border-left: 3px solid #38bdf8;
+    background: rgba(56, 189, 248, 0.06);
+  }
+  .chat-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    flex-wrap: wrap;
+    font-size: 11px;
+    color: var(--text-muted);
+    font-family: var(--mono);
+  }
+  .chat-body {
+    font-size: 12.5px;
+    color: var(--text);
+    white-space: pre-wrap;
+    word-break: break-word;
+    line-height: 1.55;
+  }
+  .chat-foot {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
 
   /* Modals */
   .modal-backdrop {
@@ -1190,6 +1357,21 @@ export function renderUiHtml(): string {
         <div>实时查看 FGS 因果图、条件化 Fact、Execute 进度与工具输出落盘内容。</div>
       </div>
     </div>
+    <div class="hint-dock" id="hintDock">
+      <form class="hint-form" id="hintForm">
+        <div class="dock-mode-group">
+          <button class="dock-mode-btn active" type="button" id="btnDockModeAsk">提问 / 报告</button>
+          <button class="dock-mode-btn hint-mode" type="button" id="btnDockModeHint">发送 Hint</button>
+        </div>
+        <input class="hint-input" id="hintInput" type="text" maxlength="4000" placeholder="询问进展、卡点、已排除方向，或要求生成中文复盘报告（不干扰主循环）..." />
+        <label class="checkbox-line" id="hintReplanWrap" title="立即结束当前 Execute 探索，切回干净上下文的 Decide 重新规划">
+          <input type="checkbox" id="hintReplanNow" />
+          <span>切回 Decide 重规划</span>
+        </label>
+        <button class="btn btn-primary" type="submit" id="btnSendHint">发送提问</button>
+      </form>
+      <div class="hint-dock-status" id="hintDockStatus"></div>
+    </div>
   </main>
 </div>
 
@@ -1299,6 +1481,24 @@ export function renderUiHtml(): string {
   </div>
 </div>
 
+<!-- Structured Markdown Report Modal -->
+<div class="modal-backdrop" id="reportModal">
+  <div class="modal wide">
+    <div class="modal-head">
+      <h2 id="reportTitle" style="font-size:14px;">运行报告（Markdown）</h2>
+      <div style="display:flex;gap:8px;align-items:center;">
+        <button class="btn" type="button" id="btnCopyReport">复制报告</button>
+        <button class="btn btn-primary" type="button" id="btnDownloadReport">下载 .md</button>
+        <button class="btn" type="button" id="btnCloseReport">关闭</button>
+      </div>
+    </div>
+    <div class="modal-body">
+      <div class="stream-note" id="reportMeta"></div>
+      <pre class="pre-output" id="reportContent"></pre>
+    </div>
+  </div>
+</div>
+
 <script>
 (function () {
   var state = {
@@ -1326,6 +1526,16 @@ export function renderUiHtml(): string {
     cfgTestResult: null,
     cfgTesting: false,
     cfgTestAbort: null,
+    hintDockRunId: null,
+    hintFeedback: null,
+    dockMode: 'ask',
+    chatModelFile: '',
+    chatLoadingRunId: null,
+    chatAbort: null,
+    chatError: null,
+    reportRunId: null,
+    reportFilename: 'report.md',
+    reportMarkdown: '',
     lastRunsSig: '',
     lastDetailSig: '',
     detailTimer: null,
@@ -1410,10 +1620,16 @@ export function renderUiHtml(): string {
     var lp = d.liveProgress || {};
     var gLen = d.graphEvents ? d.graphEvents.length : 0;
     var tLen = d.traceEvents ? d.traceEvents.length : 0;
+    var cLen = d.chatMessages ? d.chatMessages.length : 0;
     return [
       d.runId, d.status, lp.currentPhase, lp.elapsedSec, lp.currentStepBashCalls,
       lp.isPaused ? '1' : '0', lp.pauseWaiting ? '1' : '0',
-      gLen, tLen, d.metrics ? d.metrics.totalTokens : 0,
+      lp.pendingHints ? lp.pendingHints.length : 0,
+      d.metrics && d.metrics.operatorHintCount ? d.metrics.operatorHintCount : 0,
+      gLen, tLen, cLen,
+      state.chatLoadingRunId === d.runId ? '1' : '0',
+      state.chatError && state.chatError.runId === d.runId ? state.chatError.text : '',
+      d.metrics ? d.metrics.totalTokens : 0,
       state.activeTab, state.rightTab || '', String(state.dagZoom), state.selectedNodeId || '', state.streamFilter
     ].join('|');
   }
@@ -1422,6 +1638,215 @@ export function renderUiHtml(): string {
     var ms = document.getElementById('mainScroll');
     if (!ms) return;
     ms.classList.toggle('runs-mode', state.mainView === 'runs' && Boolean(state.detail));
+  }
+
+  function syncHintDock() {
+    var dock = document.getElementById('hintDock');
+    if (!dock) return;
+    var d = state.detail;
+    var lp = d && d.liveProgress;
+    var show = state.mainView === 'runs' && Boolean(d);
+    dock.classList.toggle('open', show);
+    if (!show) {
+      if (state.mainView !== 'runs' || !d) {
+        state.hintDockRunId = null;
+      }
+      return;
+    }
+    var canHint = Boolean(lp && lp.isRunning && lp.isManagedByUi);
+    var inputEl = document.getElementById('hintInput');
+    var replanWrap = document.getElementById('hintReplanWrap');
+    var replanEl = document.getElementById('hintReplanNow');
+    var askBtn = document.getElementById('btnDockModeAsk');
+    var hintModeBtn = document.getElementById('btnDockModeHint');
+    var sendBtn = document.getElementById('btnSendHint');
+    var statusEl = document.getElementById('hintDockStatus');
+    if (state.hintDockRunId !== d.runId) {
+      state.hintDockRunId = d.runId;
+      state.hintFeedback = null;
+      state.dockMode = (canHint && state.rightTab !== 'chat') ? 'hint' : 'ask';
+      if (inputEl) inputEl.value = '';
+      if (replanEl) replanEl.checked = false;
+    }
+    if (!canHint) {
+      state.dockMode = 'ask';
+    }
+    if (hintModeBtn) {
+      hintModeBtn.style.display = canHint ? '' : 'none';
+      hintModeBtn.classList.toggle('active', canHint && state.dockMode === 'hint');
+    }
+    if (askBtn) {
+      askBtn.classList.toggle('active', state.dockMode !== 'hint');
+    }
+    var isHintMode = canHint && state.dockMode === 'hint';
+    if (replanWrap) {
+      replanWrap.style.display = (isHintMode && d.arch === 'v1') ? '' : 'none';
+    }
+    if (inputEl) {
+      inputEl.placeholder = isHintMode
+        ? '运行中直接输入提示或纠偏方向（无需暂停，回车发送 Hint）...'
+        : '旁路询问进展、卡点、已排除方向，或生成中文复盘报告（不干扰主循环）...';
+    }
+    if (sendBtn) {
+      sendBtn.textContent = isHintMode ? '发送 Hint' : '发送提问';
+    }
+    if (statusEl) {
+      var pending = (lp && lp.pendingHints) || [];
+      if (pending.length > 0 && isHintMode) {
+        var preview = pending.map(function (h) {
+          return '[' + h.hintId + (h.replanNow ? '/replan' : '') + '] ' + truncVisual(h.text, 28);
+        }).join(' · ');
+        statusEl.className = 'hint-dock-status ok';
+        statusEl.textContent = '待投递 ' + pending.length + ' 条：' + preview;
+      } else if (state.hintFeedback && state.hintFeedback.runId === d.runId) {
+        statusEl.className = 'hint-dock-status ' + (state.hintFeedback.kind || '');
+        statusEl.textContent = state.hintFeedback.text;
+      } else if (isHintMode) {
+        statusEl.className = 'hint-dock-status';
+        statusEl.textContent = d.arch === 'v1'
+          ? '默认在下一次 LLM 请求前注入当前 Execute；勾选“切回 Decide 重规划”会立即结束当前探索并从干净上下文重规划。'
+          : '将在当前工具调用结束后、下一次 LLM 请求前直接注入对话。';
+      } else {
+        statusEl.className = 'hint-dock-status';
+        statusEl.textContent = '旁路只读模式：基于 FGS 图与执行时间线回答并记录于 chat.jsonl，不会写入 trace/graph 或干扰任务执行。';
+      }
+    }
+  }
+
+  function openReportModal(runId) {
+    var modal = document.getElementById('reportModal');
+    document.getElementById('reportTitle').textContent = '运行报告：' + runId;
+    document.getElementById('reportMeta').textContent = '正在生成 Markdown 报告（0 token）...';
+    document.getElementById('reportContent').textContent = '';
+    state.reportRunId = runId;
+    state.reportFilename = runId + '-report.md';
+    state.reportMarkdown = '';
+    modal.classList.add('open');
+    fetchJson('/api/runs/' + encodeURIComponent(runId) + '/report')
+      .then(function (res) {
+        state.reportFilename = res.filename || (runId + '-report.md');
+        state.reportMarkdown = res.markdown || '';
+        document.getElementById('reportMeta').textContent =
+          '文件：' + state.reportFilename + ' · 生成时间：' + (res.generatedAt || '') + ' · 0 token 确定性导出';
+        document.getElementById('reportContent').textContent = state.reportMarkdown;
+      })
+      .catch(function (err) {
+        document.getElementById('reportMeta').textContent = '生成失败';
+        document.getElementById('reportContent').textContent = err.message;
+      });
+  }
+
+  function sendChatQuestion(runId, text) {
+    if (!runId || !text) return;
+    if (state.chatAbort) {
+      try { state.chatAbort.abort(); } catch (e) {}
+      state.chatAbort = null;
+    }
+    var ac = new AbortController();
+    state.chatAbort = ac;
+    state.chatLoadingRunId = runId;
+    state.chatError = null;
+    state.rightTab = 'chat';
+    state.lastDetailSig = computeDetailSig(state.detail);
+    renderMain();
+    var body = { message: text };
+    if (state.chatModelFile) body.modelFile = state.chatModelFile;
+    fetch('/api/runs/' + encodeURIComponent(runId) + '/chat', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+      signal: ac.signal
+    }).then(function (res) {
+      return res.json().then(function (data) {
+        if (!res.ok) throw new Error((data && data.error) || ('HTTP ' + res.status));
+        return data;
+      });
+    }).then(function (data) {
+      if (state.detail && state.detail.runId === runId && data.messages) {
+        state.detail.chatMessages = data.messages;
+      }
+      state.hintFeedback = { runId: runId, kind: 'ok', text: '已生成旁路回复（未写入 trace/graph 实验指标）。' };
+    }).catch(function (err) {
+      if (err && err.name === 'AbortError') {
+        state.chatError = { runId: runId, text: '已取消本次提问。' };
+      } else {
+        state.chatError = { runId: runId, text: '提问失败: ' + (err ? err.message : String(err)) };
+      }
+    }).finally(function () {
+      if (state.chatAbort === ac) {
+        state.chatAbort = null;
+        state.chatLoadingRunId = null;
+      }
+      state.lastDetailSig = '';
+      syncHintDock();
+      refreshDetail();
+    });
+  }
+
+  function renderChatPanel(detail) {
+    var msgs = detail.chatMessages || [];
+    var lp = detail.liveProgress || {};
+    var canHint = Boolean(lp.isRunning && lp.isManagedByUi);
+    var models = (state.configs && state.configs.models) || [];
+    var html = '<div class="chat-toolbar">';
+    html += '<div class="chat-quick-row">';
+    html += '<button type="button" class="btn" data-quick-ask="当前进展到哪了？目前卡在什么地方？">询问当前进展</button>';
+    html += '<button type="button" class="btn" data-quick-ask="请总结目前所有已验证的事实、已排除方向，以及最值得测试的未测方向。">总结证据与方向</button>';
+    html += '<button type="button" class="btn" data-quick-ask="请根据已有事实、步骤和时间线，整理一份结构清晰的中文复盘报告（Markdown 格式）。">生成复盘报告</button>';
+    html += '</div>';
+    html += '<div class="chat-meta-row">';
+    html += '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">';
+    html += '<span class="stream-note">问答模型:</span>';
+    html += '<select class="chat-select" id="chatModelSelect">';
+    html += '<option value=""' + (!state.chatModelFile ? ' selected' : '') + '>自动匹配当前运行模型</option>';
+    for (var mi = 0; mi < models.length; mi++) {
+      var mod = models[mi];
+      html += '<option value="' + escHtml(mod.file) + '"' + (state.chatModelFile === mod.file ? ' selected' : '') + '>' + escHtml(mod.file + ' (' + mod.modelId + ')') + '</option>';
+    }
+    html += '</select>';
+    html += '</div>';
+    html += '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">';
+    html += '<button type="button" class="btn" id="btnOpenReportFromChat">导出结构化报告</button>';
+    if (msgs.length > 0) {
+      html += '<button type="button" class="btn btn-danger" id="btnClearChat">清空对话</button>';
+    }
+    html += '</div></div></div>';
+
+    html += '<div class="chat-list" id="chatList">';
+    if (msgs.length === 0 && state.chatLoadingRunId !== detail.runId) {
+      html += '<div class="muted" style="padding:18px;text-align:center;">这里是零侵入旁路沟通区：可随时询问进度、排查卡点或让模型整理中文报告（记录独立保存在 <code>chat.jsonl</code>）。<br/>' + (canHint ? '如需直接干预正在运行的任务，请在底部切换到「发送 Hint」。' : '本任务已结束，仍可基于完整记录自由提问或导出报告。') + '</div>';
+    }
+    for (var i = 0; i < msgs.length; i++) {
+      var m = msgs[i];
+      var isUser = m.role === 'user';
+      var metaParts = [];
+      if (m.ts) {
+        metaParts.push(m.ts.slice(11, 19));
+      }
+      if (!isUser && m.modelLabel) metaParts.push(m.modelLabel);
+      if (!isUser && m.latencyMs != null) metaParts.push(fmtDur(m.latencyMs));
+      if (!isUser && m.usage && m.usage.totalTokens > 0) metaParts.push(fmtNum(m.usage.totalTokens) + ' tok');
+      html += '<div class="chat-msg ' + (isUser ? 'user' : 'assistant') + '">';
+      html += '<div class="chat-head"><span class="badge ' + (isUser ? 'execute' : 'hint') + '">' + (isUser ? '你' : '旁路助手') + '</span><span>' + escHtml(metaParts.join(' · ')) + '</span></div>';
+      html += '<div class="chat-body">' + escHtml(m.content) + '</div>';
+      if (!isUser) {
+        html += '<div class="chat-foot">';
+        html += '<button type="button" class="btn" style="padding:2px 8px;font-size:11px;" data-copy-chat="' + i + '">复制</button>';
+        if (canHint) {
+          html += '<button type="button" class="btn" style="padding:2px 8px;font-size:11px;" data-fill-hint="' + i + '">填入 Hint 框</button>';
+        }
+        html += '</div>';
+      }
+      html += '</div>';
+    }
+    if (state.chatLoadingRunId === detail.runId) {
+      html += '<div class="chat-msg assistant"><div class="chat-head"><span class="badge hint">旁路助手 · 思考中...</span><button type="button" class="btn" id="btnCancelChat" style="padding:1px 7px;font-size:11px;">取消</button></div><div class="stream-note">正在基于当前只读图与时间线生成回答，不会阻塞主任务。</div></div>';
+    }
+    if (state.chatError && state.chatError.runId === detail.runId) {
+      html += '<div class="status-banner err">' + escHtml(state.chatError.text) + '</div>';
+    }
+    html += '</div>';
+    return html;
   }
 
   function deleteRun(runId) {
@@ -1934,6 +2359,17 @@ export function renderUiHtml(): string {
     return html;
   }
 
+  function renderHintCard(h) {
+    var modeText = h.deliveredVia === 'execute_replan'
+      ? '切回 Decide 重规划'
+      : (h.deliveredVia === 'execute_steering' ? 'Execute 注入' : (h.deliveredVia === 'decide_projection' ? 'Decide 投影' : 'Baseline 注入'));
+    var html = '<div class="hint-card">';
+    html += '<div class="stream-top"><span class="badge hint">Hint · ' + escHtml(h.hintId) + '</span><span class="badge">' + escHtml(modeText) + '</span>' + (h.replanNow ? '<span class="badge warn">replan</span>' : '') + '<span>R' + escHtml(h.outerRound) + '</span></div>';
+    html += '<div style="white-space:pre-wrap;word-break:break-word;color:var(--text);">' + escHtml(h.text) + '</div>';
+    html += '</div>';
+    return html;
+  }
+
   function renderSelectedNodeDetail(detail) {
     var gs = detail.graphState;
     if (!gs) {
@@ -1976,12 +2412,19 @@ export function renderUiHtml(): string {
           escHtml('taskId=' + (snapTask.taskId || '') + ' · image=' + sbImg + ' · wall=' + bgWall + 's · stepBash=' + bgBash + (sbTo ? (' · cmdTimeout=' + sbTo + 's') : '')) +
           '</div>';
       }
+      var goalHintsHtml = '';
+      var allHintIds = gs.hintOrder || [];
+      for (var ghi = 0; ghi < allHintIds.length; ghi++) {
+        var gh = gs.hints && gs.hints[allHintIds[ghi]];
+        if (gh && !gh.afterStepId) goalHintsHtml += renderHintCard(gh);
+      }
       return hintHtml + '<div class="node-detail">' +
         '<div class="node-detail-head"><h3>' + escHtml(gs.goal.goalId) + ' <span class="badge running">Goal</span></h3>' + clearBtn + '</div>' +
         '<div class="field-row"><strong>objective:</strong> ' + escHtml(gs.goal.objective) + '</div>' +
         '<div class="field-row"><strong>endpoints:</strong> ' + escHtml((gs.goal.target.endpoints || []).join(', ')) + '</div>' +
         (gs.goal.target.notes ? '<div class="field-row"><strong>notes:</strong> ' + escHtml(gs.goal.target.notes) + '</div>' : '') +
         snapLine +
+        goalHintsHtml +
         '</div>';
     }
     if (id === 'stop' && gs.stop) {
@@ -2046,6 +2489,13 @@ export function renderUiHtml(): string {
       if (s.summary) {
         html += '<div class="field-row"><strong>summary:</strong> ' + escHtml(s.summary) + '</div>';
       }
+      var stepHintIds = gs.hintOrder || [];
+      for (var shi = 0; shi < stepHintIds.length; shi++) {
+        var sh = gs.hints && gs.hints[stepHintIds[shi]];
+        if (sh && sh.afterStepId === s.stepId) {
+          html += renderHintCard(sh);
+        }
+      }
       if (s.attempts && s.attempts.length > 0) {
         html += '<div class="attempt-list">';
         for (var i = 0; i < s.attempts.length; i++) {
@@ -2067,11 +2517,27 @@ export function renderUiHtml(): string {
 
   function renderRoundsView(detail) {
     var gs = detail.graphState;
-    if (!gs || gs.stepOrder.length === 0) {
+    if (!gs || (gs.stepOrder.length === 0 && (!gs.hintOrder || gs.hintOrder.length === 0))) {
       return '<div class="muted" style="padding:18px;text-align:center;">等待 Decide 规划首个 Step...</div>';
     }
     var activeStepId = detail.liveProgress && detail.liveProgress.isRunning ? detail.liveProgress.currentStepId : null;
+    var hintsByAnchor = {};
+    var unanchoredHints = [];
+    var allHintIds = gs.hintOrder || [];
+    for (var hi = 0; hi < allHintIds.length; hi++) {
+      var hObj = gs.hints && gs.hints[allHintIds[hi]];
+      if (!hObj) continue;
+      if (hObj.afterStepId) {
+        if (!hintsByAnchor[hObj.afterStepId]) hintsByAnchor[hObj.afterStepId] = [];
+        hintsByAnchor[hObj.afterStepId].push(hObj);
+      } else {
+        unanchoredHints.push(hObj);
+      }
+    }
     var html = '<div class="rounds-list">';
+    for (var uhi = 0; uhi < unanchoredHints.length; uhi++) {
+      html += renderHintCard(unanchoredHints[uhi]);
+    }
     for (var i = 0; i < gs.stepOrder.length; i++) {
       var s = gs.steps[gs.stepOrder[i]];
       if (!s) continue;
@@ -2096,6 +2562,10 @@ export function renderUiHtml(): string {
         var f = gs.facts[s.factIds[fi]];
         if (f) html += renderFactCard(f);
       }
+      var stepHints = hintsByAnchor[s.stepId] || [];
+      for (var shi = 0; shi < stepHints.length; shi++) {
+        html += renderHintCard(stepHints[shi]);
+      }
       html += '</div>';
     }
     html += '</div>';
@@ -2112,6 +2582,7 @@ export function renderUiHtml(): string {
       if (filter === 'bash' && !(ev.type === 'tool_call' && ev.toolName === 'bash')) continue;
       if (filter === 'fact' && !(ev.type === 'tool_call' && ev.toolName === 'submit_fact')) continue;
       if (filter === 'llm' && ev.type !== 'llm_call') continue;
+      if (filter === 'hint' && ev.type !== 'operator_hint') continue;
       items.push(ev);
     }
     if (!items.length) {
@@ -2120,7 +2591,13 @@ export function renderUiHtml(): string {
     var html = '';
     for (var j = 0; j < items.length; j++) {
       var e = items[j];
-      if (e.type === 'round_boundary') {
+      if (e.type === 'operator_hint') {
+        var hMode = e.deliveredVia === 'execute_replan'
+          ? '切回 Decide 重规划'
+          : (e.deliveredVia === 'execute_steering' ? 'Execute 注入' : (e.deliveredVia === 'decide_projection' ? 'Decide 投影' : 'Baseline 注入'));
+        html += '<div class="stream-item hint-item"><div class="stream-top"><span class="badge hint">Hint · ' + escHtml(e.hintId) + '</span><span class="badge">' + escHtml(hMode) + '</span>' + (e.replanNow ? '<span class="badge warn">重规划</span>' : '') + '<span>' + (e.stepId ? escHtml(e.stepId) + ' ' : '') + (e.outerRound > 0 ? 'R' + e.outerRound : '') + '</span></div>';
+        html += '<div class="stream-cmd">' + escHtml(e.text) + '</div></div>';
+      } else if (e.type === 'round_boundary') {
         html += '<div class="stream-item boundary"><div class="stream-top"><span class="badge decide">' + escHtml(e.phase) + '</span><span>R' + e.outerRound + (e.stepId ? ' · ' + escHtml(e.stepId) : '') + '</span><span>cumTokens=' + fmtNum(e.cumulativeTotalTokens) + '</span></div>';
         if (e.recordedFactIds && e.recordedFactIds.length) {
           html += '<div class="stream-note">落盘 Fact: ' + escHtml(e.recordedFactIds.join(', ')) + '</div>';
@@ -2174,6 +2651,7 @@ export function renderUiHtml(): string {
     var container = document.getElementById('mainScroll');
     var d = state.detail;
     syncMainScrollMode();
+    syncHintDock();
     if (!d) {
       container.innerHTML = '<div class="empty-state"><h2>选择左侧运行或发起新运行</h2><div>实时查看 FGS 因果图、条件化 Fact、Execute 进度与工具输出落盘内容。</div></div>';
       return;
@@ -2193,7 +2671,7 @@ export function renderUiHtml(): string {
     var wallPct = lp.maxWallTimeSec ? Math.min(100, Math.round((lp.elapsedSec / lp.maxWallTimeSec) * 100)) : 0;
     var fillCls = lp.isRunning ? '' : (d.status === 'achieved' || d.status === 'completed' ? 'done' : 'warn');
     var isV1 = d.arch === 'v1';
-    var effRightTab = isV1 ? (state.rightTab || (lp.isRunning ? 'stream' : 'detail')) : 'stream';
+    var effRightTab = isV1 ? (state.rightTab || (lp.isRunning ? 'stream' : 'detail')) : (state.rightTab === 'chat' ? 'chat' : 'stream');
 
     // Capture existing scroll positions before re-render
     var prevStreamEl = document.getElementById('streamList');
@@ -2202,6 +2680,8 @@ export function renderUiHtml(): string {
     var prevDetailScroll = prevDetailEl ? prevDetailEl.scrollTop : 0;
     var prevRoundsEl = document.getElementById('roundsScroll');
     var prevRoundsScroll = prevRoundsEl ? prevRoundsEl.scrollTop : 0;
+    var prevChatEl = document.getElementById('chatList');
+    var prevChatScroll = prevChatEl ? prevChatEl.scrollTop : 0;
     var prevDagEl = document.getElementById('dagCanvas');
     var prevDagScrollL = prevDagEl ? prevDagEl.scrollLeft : 0;
     var prevDagScrollT = prevDagEl ? prevDagEl.scrollTop : 0;
@@ -2215,6 +2695,9 @@ export function renderUiHtml(): string {
     html += '<h1>' + escHtml(d.runId) + '</h1>';
     html += '<span class="badge ' + (isV1 ? 'v1' : 'baseline') + '">' + (isV1 ? 'V1' : 'BASELINE') + '</span>';
     html += '<span class="badge ' + stCls + '">' + escHtml(statusText(d.status)) + ' · ' + escHtml(lp.currentPhase || '') + '</span>';
+    if ((m.operatorHintCount || 0) > 0) {
+      html += '<span class="badge hint">Hints ' + fmtNum(m.operatorHintCount) + '</span>';
+    }
     html += '<span class="topbar-meta" title="' + escHtml(modelLabel + ' · task: ' + taskLabel) + '">' + escHtml(modelLabel) + (taskLabel ? (' · ' + escHtml(taskLabel)) : '') + '</span>';
     html += '</div>';
     html += '<div class="topbar-right">';
@@ -2229,6 +2712,7 @@ export function renderUiHtml(): string {
     if (lp.maxTotalBashCalls) {
       html += '<span class="badge">Bash ' + lp.totalBashCalls + '/' + lp.maxTotalBashCalls + '</span>';
     }
+    html += '<button class="btn" id="btnExportReport" type="button">导出报告</button>';
     if (d.snapshot) {
       html += '<button class="btn" id="btnCloneRun" type="button">复用配置</button>';
     }
@@ -2323,26 +2807,28 @@ export function renderUiHtml(): string {
       html += '</div>';
     }
 
-    // Right panel: Node Detail + Live Progress Stream
+    // Right panel: Node Detail + Live Progress Stream + Sidecar Chat
+    var chatCount = (d.chatMessages && d.chatMessages.length) || 0;
+    var chatLabel = '沟通 / 报告' + (chatCount > 0 ? (' (' + chatCount + ')') : '');
     html += '<div class="panel">';
     html += '<div class="panel-head">';
+    html += '<div class="tabs">';
     if (isV1) {
-      html += '<div class="tabs">';
       html += '<button type="button" class="tab' + (effRightTab === 'detail' ? ' active' : '') + '" data-right-tab="detail">节点详情</button>';
-      html += '<button type="button" class="tab' + (effRightTab === 'stream' ? ' active' : '') + '" data-right-tab="stream">实时进度流</button>';
-      html += '</div>';
-      html += '<span class="stream-note">' + (effRightTab === 'detail' ? (state.selectedNodeId ? escHtml(state.selectedNodeId) : '自动焦点') : (d.traceEvents ? (d.traceEvents.length + ' 事件') : '')) + '</span>';
-    } else {
-      html += '<span class="panel-title">实时进度流</span>';
-      html += '<span class="stream-note">' + (d.traceEvents ? (d.traceEvents.length + ' 事件') : '') + '</span>';
     }
+    html += '<button type="button" class="tab' + (effRightTab === 'stream' ? ' active' : '') + '" data-right-tab="stream">实时进度流</button>';
+    html += '<button type="button" class="tab' + (effRightTab === 'chat' ? ' active' : '') + '" data-right-tab="chat">' + escHtml(chatLabel) + '</button>';
+    html += '</div>';
+    html += '<span class="stream-note">' + (effRightTab === 'detail' ? (state.selectedNodeId ? escHtml(state.selectedNodeId) : '自动焦点') : (effRightTab === 'chat' ? '只读旁路 · chat.jsonl' : (d.traceEvents ? (d.traceEvents.length + ' 事件') : ''))) + '</span>';
     html += '</div>';
 
     if (effRightTab === 'detail') {
       html += '<div class="panel-scroll" id="detailScroll">' + renderSelectedNodeDetail(d) + '</div>';
+    } else if (effRightTab === 'chat') {
+      html += renderChatPanel(d);
     } else {
       html += '<div class="stream-toolbar"><div class="stream-filters">';
-      var filters = [['all', '全部'], ['bash', 'Bash'], ['fact', 'Fact'], ['llm', 'LLM']];
+      var filters = [['all', '全部'], ['bash', 'Bash'], ['fact', 'Fact'], ['llm', 'LLM'], ['hint', 'Hint']];
       for (var fi = 0; fi < filters.length; fi++) {
         var fv = filters[fi];
         html += '<button type="button" class="tab' + (state.streamFilter === fv[0] ? ' active' : '') + '" data-filter="' + fv[0] + '">' + fv[1] + '</button>';
@@ -2365,6 +2851,14 @@ export function renderUiHtml(): string {
         newStreamEl.scrollTop = prevStreamScroll;
       }
     }
+    var newChatEl = document.getElementById('chatList');
+    if (newChatEl) {
+      if (state.chatLoadingRunId === d.runId) {
+        newChatEl.scrollTop = newChatEl.scrollHeight;
+      } else {
+        newChatEl.scrollTop = prevChatScroll;
+      }
+    }
     var newDetailEl = document.getElementById('detailScroll');
     if (newDetailEl) newDetailEl.scrollTop = prevDetailScroll;
     var newRoundsEl = document.getElementById('roundsScroll');
@@ -2376,6 +2870,88 @@ export function renderUiHtml(): string {
     }
 
     // Wire events
+    var exportRepBtn = document.getElementById('btnExportReport');
+    if (exportRepBtn) {
+      exportRepBtn.addEventListener('click', function () {
+        openReportModal(d.runId);
+      });
+    }
+
+    var openRepChatBtn = document.getElementById('btnOpenReportFromChat');
+    if (openRepChatBtn) {
+      openRepChatBtn.addEventListener('click', function () {
+        openReportModal(d.runId);
+      });
+    }
+
+    var chatModelSel = document.getElementById('chatModelSelect');
+    if (chatModelSel) {
+      chatModelSel.addEventListener('change', function () {
+        state.chatModelFile = this.value || '';
+      });
+    }
+
+    var clearChatBtn = document.getElementById('btnClearChat');
+    if (clearChatBtn) {
+      clearChatBtn.addEventListener('click', function () {
+        if (!confirm('确认清空当前任务的旁路对话记录（chat.jsonl）？不会影响实验日志 trace/graph。')) return;
+        fetchJson('/api/runs/' + encodeURIComponent(d.runId) + '/chat', { method: 'DELETE' })
+          .then(function () {
+            if (state.detail && state.detail.runId === d.runId) state.detail.chatMessages = [];
+            state.chatError = null;
+            state.lastDetailSig = '';
+            refreshDetail();
+          })
+          .catch(function (err) { alert('清空失败: ' + err.message); });
+      });
+    }
+
+    var cancelChatBtn = document.getElementById('btnCancelChat');
+    if (cancelChatBtn) {
+      cancelChatBtn.addEventListener('click', function () {
+        if (state.chatAbort) state.chatAbort.abort();
+      });
+    }
+
+    var quickBtns = container.querySelectorAll('[data-quick-ask]');
+    for (var qi = 0; qi < quickBtns.length; qi++) {
+      quickBtns[qi].addEventListener('click', function () {
+        var q = this.getAttribute('data-quick-ask') || '';
+        if (!q) return;
+        state.dockMode = 'ask';
+        syncHintDock();
+        sendChatQuestion(d.runId, q);
+      });
+    }
+
+    var copyChatBtns = container.querySelectorAll('[data-copy-chat]');
+    for (var cci = 0; cci < copyChatBtns.length; cci++) {
+      copyChatBtns[cci].addEventListener('click', function () {
+        var idx = Number(this.getAttribute('data-copy-chat'));
+        var msg = (d.chatMessages || [])[idx];
+        if (msg && navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(msg.content);
+        }
+      });
+    }
+
+    var fillHintBtns = container.querySelectorAll('[data-fill-hint]');
+    for (var fhi = 0; fhi < fillHintBtns.length; fhi++) {
+      fillHintBtns[fhi].addEventListener('click', function () {
+        var idx = Number(this.getAttribute('data-fill-hint'));
+        var msg = (d.chatMessages || [])[idx];
+        if (!msg) return;
+        state.dockMode = 'hint';
+        var inputEl = document.getElementById('hintInput');
+        if (inputEl) {
+          inputEl.value = msg.content.replace(/\s+/g, ' ').trim().slice(0, 600);
+          inputEl.focus();
+        }
+        state.hintFeedback = { runId: d.runId, kind: 'ok', text: '已填入 Hint 输入框，请核对/删改后再点击发送 Hint。' };
+        syncHintDock();
+      });
+    }
+
     var cloneBtn = document.getElementById('btnCloneRun');
     if (cloneBtn) {
       cloneBtn.addEventListener('click', function () {
@@ -2732,6 +3308,7 @@ export function renderUiHtml(): string {
   function setMainView(view) {
     state.mainView = view;
     syncMainScrollMode();
+    syncHintDock();
     document.getElementById('navRuns').classList.toggle('active', view === 'runs');
     document.getElementById('navConfig').classList.toggle('active', view === 'config');
     if (view === 'config') {
@@ -3731,6 +4308,89 @@ export function renderUiHtml(): string {
     });
   });
 
+  document.getElementById('btnDockModeAsk').addEventListener('click', function () {
+    state.dockMode = 'ask';
+    state.hintFeedback = null;
+    state.rightTab = 'chat';
+    state.lastDetailSig = computeDetailSig(state.detail);
+    renderMain();
+    var inputEl = document.getElementById('hintInput');
+    if (inputEl) inputEl.focus();
+  });
+  document.getElementById('btnDockModeHint').addEventListener('click', function () {
+    state.dockMode = 'hint';
+    state.hintFeedback = null;
+    syncHintDock();
+    var inputEl = document.getElementById('hintInput');
+    if (inputEl) inputEl.focus();
+  });
+  document.getElementById('btnCloseReport').addEventListener('click', function () {
+    document.getElementById('reportModal').classList.remove('open');
+  });
+  document.getElementById('btnCopyReport').addEventListener('click', function () {
+    var txt = state.reportMarkdown || document.getElementById('reportContent').textContent || '';
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(txt);
+    }
+  });
+  document.getElementById('btnDownloadReport').addEventListener('click', function () {
+    if (!state.reportRunId) return;
+    var a = document.createElement('a');
+    a.href = '/api/runs/' + encodeURIComponent(state.reportRunId) + '/report?download=1';
+    a.download = state.reportFilename || (state.reportRunId + '-report.md');
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+  });
+
+  document.getElementById('hintForm').addEventListener('submit', function (ev) {
+    ev.preventDefault();
+    var d = state.detail;
+    if (!d) return;
+    var inputEl = document.getElementById('hintInput');
+    var replanEl = document.getElementById('hintReplanNow');
+    var sendBtn = document.getElementById('btnSendHint');
+    var text = (inputEl.value || '').trim();
+    if (!text) return;
+    var canHint = Boolean(d.liveProgress && d.liveProgress.isRunning && d.liveProgress.isManagedByUi);
+    var targetRunId = d.runId;
+    if (!canHint || state.dockMode !== 'hint') {
+      inputEl.value = '';
+      sendChatQuestion(targetRunId, text);
+      return;
+    }
+    var replanNow = d.arch === 'v1' && Boolean(replanEl && replanEl.checked);
+    sendBtn.disabled = true;
+    fetchJson('/api/runs/' + encodeURIComponent(targetRunId) + '/hint', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ text: text, replanNow: replanNow })
+    }).then(function (res) {
+      inputEl.value = '';
+      if (replanEl) replanEl.checked = false;
+      state.hintFeedback = {
+        runId: targetRunId,
+        kind: 'ok',
+        text: '已入队 ' + res.hint.hintId + (res.hint.replanNow ? '（将结束当前探索并切回 Decide 重规划）' : '（将在下一次 LLM 请求前注入）')
+      };
+      syncHintDock();
+      refreshDetail();
+    }).catch(function (err) {
+      state.hintFeedback = {
+        runId: targetRunId,
+        kind: 'err',
+        text: '发送 Hint 失败: ' + err.message
+      };
+      syncHintDock();
+    }).finally(function () {
+      sendBtn.disabled = false;
+      if (state.hintDockRunId === targetRunId) {
+        inputEl.focus();
+      }
+    });
+  });
+
+  reloadConfigsOnly();
   refreshAll();
   state.runsTimer = setInterval(refreshRuns, 2000);
 })();

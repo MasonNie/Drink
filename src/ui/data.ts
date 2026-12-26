@@ -8,6 +8,7 @@ import {
   type SecretStatusEntry,
 } from "../config/env-store.js";
 import { DEFAULT_TRUNCATION_CONFIG } from "../config/loader.js";
+import type { OperatorHintRequest, RunHintChannel } from "../core/hint.js";
 import type { RunPauseController } from "../core/pause.js";
 import { reduceGraph } from "../graph/store.js";
 import { computeRunMetrics } from "../inspect/metrics.js";
@@ -43,6 +44,7 @@ export interface ActiveRunInfo {
   startedAtMs: number;
   controller: AbortController;
   pauseController?: RunPauseController;
+  hintChannel?: RunHintChannel;
   taskId: string;
   modelProfileId: string;
   provider: string;
@@ -80,6 +82,8 @@ export interface UiLiveProgress {
   pauseWaiting: boolean;
   pausedSec: number;
   isManagedByUi: boolean;
+  pendingHints: OperatorHintRequest[];
+  operatorHintsCount: number;
   currentPhase: string;
   currentRound: number;
   currentStepId: string | null;
@@ -114,6 +118,16 @@ export interface UiSummaryFile {
   metrics: RunMetrics;
 }
 
+export interface UiChatMessage {
+  id: string;
+  role: "user" | "assistant";
+  content: string;
+  ts: string;
+  modelLabel?: string;
+  latencyMs?: number;
+  usage?: { input: number; output: number; totalTokens: number };
+}
+
 export interface UiRunDetail {
   runId: string;
   arch: RunArchitecture | "unknown";
@@ -123,6 +137,7 @@ export interface UiRunDetail {
   graphState: GraphState | null;
   graphEvents: GraphEvent[];
   traceEvents: TraceEvent[];
+  chatMessages: UiChatMessage[];
   metrics: RunMetrics;
   liveProgress: UiLiveProgress;
 }
@@ -669,12 +684,14 @@ export async function loadRunDetail(
   const graphPath = join(runDir, "graph.jsonl");
   const snapPath = join(runDir, "task.snapshot.json");
   const summaryPath = join(runDir, "summary.json");
+  const chatPath = join(runDir, "chat.jsonl");
   const activeInfo = activeRuns.get(runId);
 
   const hasTrace = existsSync(tracePath);
   const hasGraph = existsSync(graphPath);
   const hasSnap = existsSync(snapPath);
   const hasSummary = existsSync(summaryPath);
+  const hasChat = existsSync(chatPath);
 
   if (!hasTrace && !hasGraph && !hasSnap && !hasSummary && !activeInfo) {
     throw new UiHttpError(404, `Run not found: ${runId}`);
@@ -691,11 +708,12 @@ export async function loadRunDetail(
     }
   }
 
-  const [traceEvents, graphEvents, snapshot, summary] = await Promise.all([
+  const [traceEvents, graphEvents, snapshot, summary, chatMessages] = await Promise.all([
     hasTrace ? readJsonlSafe<TraceEvent>(tracePath) : Promise.resolve<TraceEvent[]>([]),
     hasGraph ? readJsonlSafe<GraphEvent>(graphPath) : Promise.resolve<GraphEvent[]>([]),
     hasSnap ? readJsonFileSafe<UiTaskSnapshot>(snapPath) : Promise.resolve<UiTaskSnapshot | null>(null),
     hasSummary ? readJsonFileSafe<UiSummaryFile>(summaryPath) : Promise.resolve<UiSummaryFile | null>(null),
+    hasChat ? readJsonlSafe<UiChatMessage>(chatPath) : Promise.resolve<UiChatMessage[]>([]),
   ]);
 
   const runStart = traceEvents.find((e): e is TraceRunStartEvent => e.type === "run_start");
@@ -750,6 +768,7 @@ export async function loadRunDetail(
     graphState,
     graphEvents,
     traceEvents,
+    chatMessages,
     metrics,
     liveProgress: {
       isRunning,
@@ -757,6 +776,8 @@ export async function loadRunDetail(
       pauseWaiting,
       pausedSec: Math.round(pausedMs / 1000),
       isManagedByUi,
+      pendingHints: activeInfo?.hintChannel?.listPending() ?? [],
+      operatorHintsCount: metrics.operatorHintCount ?? 0,
       currentPhase,
       currentRound: phaseInfo.currentRound,
       currentStepId: phaseInfo.currentStepId,

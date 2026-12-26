@@ -3,6 +3,7 @@ import type {
   FactNode,
   GraphEvent,
   GraphState,
+  OperatorHintNode,
   StepNode,
 } from "../types/graph.js";
 import type { ReadOnlyGraphView } from "../types/runtime.js";
@@ -13,6 +14,7 @@ export type GraphEventInput =
   | Omit<Extract<GraphEvent, { type: "step_planned" }>, "seq" | "ts" | "runId">
   | Omit<Extract<GraphEvent, { type: "fact_recorded" }>, "seq" | "ts" | "runId">
   | Omit<Extract<GraphEvent, { type: "step_completed" }>, "seq" | "ts" | "runId">
+  | Omit<Extract<GraphEvent, { type: "operator_hint" }>, "seq" | "ts" | "runId">
   | Omit<Extract<GraphEvent, { type: "stop" }>, "seq" | "ts" | "runId">;
 
 export function createEmptyGraphState(runId: string): GraphState {
@@ -24,6 +26,8 @@ export function createEmptyGraphState(runId: string): GraphState {
     stepOrder: [],
     facts: {},
     factOrder: [],
+    hints: {},
+    hintOrder: [],
     seenActionSignatures: {},
     stop: null,
   };
@@ -100,6 +104,27 @@ export function applyGraphEvent(state: GraphState, event: GraphEvent): GraphStat
         if (!state.seenActionSignatures[attempt.actionSignature]) {
           state.seenActionSignatures[attempt.actionSignature] = event.stepId;
         }
+      }
+      break;
+    }
+    case "operator_hint": {
+      const anchorStepId =
+        event.stepId && state.steps[event.stepId]
+          ? event.stepId
+          : state.stepOrder[state.stepOrder.length - 1];
+      const node: OperatorHintNode = {
+        hintId: event.hintId,
+        outerRound: event.outerRound,
+        ...(event.stepId ? { stepId: event.stepId } : {}),
+        ...(anchorStepId ? { afterStepId: anchorStepId } : {}),
+        text: event.text,
+        replanNow: event.replanNow,
+        deliveredVia: event.deliveredVia,
+        recordedAt: event.ts,
+      };
+      state.hints[event.hintId] = node;
+      if (!state.hintOrder.includes(event.hintId)) {
+        state.hintOrder.push(event.hintId);
       }
       break;
     }

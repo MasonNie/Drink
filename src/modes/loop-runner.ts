@@ -31,11 +31,12 @@ export interface RunSinglePhaseLoopOptions {
   beforeToolCall?: AgentLoopConfig["beforeToolCall"];
   afterToolCall?: AgentLoopConfig["afterToolCall"];
   prepareNextTurn?: AgentLoopConfig["prepareNextTurn"];
+  getSteeringMessages?: AgentLoopConfig["getSteeringMessages"];
   onTurnComplete?: (info: {
     turnsUsed: number;
     turnToolCalls: number;
     lastAssistantMessage?: AssistantMessage;
-  }) => "continue" | "end" | undefined;
+  }) => "continue" | "end" | undefined | Promise<"continue" | "end" | undefined>;
 }
 
 export interface RunSinglePhaseLoopResult {
@@ -151,6 +152,7 @@ export async function runSinglePhaseLoop(
       : {}),
     ...(opts.afterToolCall ? { afterToolCall: opts.afterToolCall } : {}),
     ...(opts.prepareNextTurn ? { prepareNextTurn: opts.prepareNextTurn } : {}),
+    ...(opts.getSteeringMessages ? { getSteeringMessages: opts.getSteeringMessages } : {}),
     convertToLlm: (messages: AgentMessage[]): Message[] =>
       messages.filter(
         (m): m is Message =>
@@ -163,7 +165,7 @@ export async function runSinglePhaseLoop(
       turnsUsed += 1;
       const turnToolCalls = turn.toolResults.length;
       if (opts.onTurnComplete) {
-        const decision = opts.onTurnComplete({
+        const decision = await opts.onTurnComplete({
           turnsUsed,
           turnToolCalls,
           ...(lastAssistantMessage !== undefined ? { lastAssistantMessage } : {}),

@@ -1,4 +1,5 @@
 import type { TargetSpec } from "./config.js";
+import type { OperatorHintDelivery } from "./trace.js";
 
 /**
  * Terminal stop reasons for the outer loop.
@@ -116,6 +117,16 @@ export interface StepCompletedEvent extends GraphEventBase {
   attempts: ActionAttemptRecord[];
 }
 
+export interface OperatorHintEvent extends GraphEventBase {
+  type: "operator_hint";
+  hintId: string;
+  outerRound: number;
+  stepId?: string;
+  text: string;
+  replanNow: boolean;
+  deliveredVia: OperatorHintDelivery;
+}
+
 export interface StopEvent extends GraphEventBase {
   type: "stop";
   reason: StopReasonKind;
@@ -132,7 +143,20 @@ export type GraphEvent =
   | StepPlannedEvent
   | FactRecordedEvent
   | StepCompletedEvent
+  | OperatorHintEvent
   | StopEvent;
+
+/** Materialized operator hint node anchored chronologically inside the FGS graph. */
+export interface OperatorHintNode {
+  hintId: string;
+  outerRound: number;
+  stepId?: string;
+  afterStepId?: string;
+  text: string;
+  replanNow: boolean;
+  deliveredVia: OperatorHintDelivery;
+  recordedAt: string;
+}
 
 /** Materialized Step node derived from replaying `graph.jsonl`. */
 export interface StepNode {
@@ -165,6 +189,8 @@ export interface GraphState {
   stepOrder: string[];
   facts: Record<string, FactNode>;
   factOrder: string[];
+  hints: Record<string, OperatorHintNode>;
+  hintOrder: string[];
   /**
    * Index mapping normalized actionSignature -> first stepId where it was attempted/failed.
    * Used exclusively for zero-cost `repeat` tagging in `trace.jsonl` (never blocks execution).

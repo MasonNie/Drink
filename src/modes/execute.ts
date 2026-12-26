@@ -1,3 +1,8 @@
+import {
+  formatOperatorHintMessage,
+  type OperatorHintRequest,
+  type RunHintChannel,
+} from "../core/hint.js";
 import type { PauseGate } from "../core/pause.js";
 import type { BudgetConfig, ResolvedModelConfig, TargetSpec } from "../types/config.js";
 import type {
@@ -11,7 +16,9 @@ import type {
   ExecuteOutcome,
   ReadOnlyGraphView,
   SandboxExecutor,
+  SubmitFactToolDetails,
 } from "../types/runtime.js";
+import type { OperatorHintDelivery, TraceMode } from "../types/trace.js";
 import { createBashTool } from "../tools/bash.js";
 import { createQueryGraphTool } from "../tools/query-graph.js";
 import { createSubmitFactTool } from "../tools/submit-fact.js";
@@ -36,10 +43,18 @@ function buildExecuteSystemPrompt(stepBashBudget: number, stepWrapUpGrace: numbe
   ].join("\n");
 }
 
-function buildConcludePrompt(stepBashCalls: number, stepWrapUpGrace: number): string {
+function buildConcludePrompt(
+  stepBashCalls: number,
+  stepWrapUpGrace: number,
+  reason: "budget" | "operator_replan" = "budget",
+): string {
+  const lead =
+    reason === "operator_replan"
+      ? `An operator hint requested immediate replanning in Decide after ${stepBashCalls} bash call(s). Stop exploring this step now.`
+      : `Exploration ended after ${stepBashCalls} bash call(s) with unrecorded findings in this step.`;
   return [
     `[CONCLUDE PHASE]`,
-    `Exploration ended after ${stepBashCalls} bash call(s) with unrecorded findings in this step.`,
+    lead,
     `\`bash\` and \`query_graph\` are now BLOCKED (only \`submit_fact\` is accepted, ${stepWrapUpGrace} grace turn(s)).`,
     "Do NOT speculate or invent results. Immediately call `submit_fact` with `finishStep: true` to persist concise incremental findings actually observed in this step:",
     "- `claim`: concise factual summary strictly scoped to `condition` (never generalize a local negative into a blanket negative or exhausted claim; reference `/workspace` files for saved artifacts)",
@@ -60,6 +75,16 @@ export interface RunExecuteOptions {
   trace: TraceCollector;
   signal?: AbortSignal;
   pauseGate?: PauseGate;
+  hintChannel?: RunHintChannel;
+  onHintsDelivered?: (
+    hints: readonly OperatorHintRequest[],
+    ctx: {
+      mode: TraceMode;
+      outerRound: number;
+      stepId?: string;
+      deliveredVia: OperatorHintDelivery;
+    },
+  ) => Promise<void>;
 }
 
 function buildExecuteUserPrompt(
@@ -133,6 +158,26 @@ export async function runExecute(opts: RunExecuteOptions): Promise<ExecuteOutcom
   let inConcludePhase = false;
   let concludeNoticeSent = false;
   let concludeTurnsUsed = 0;
+  let stepFinishedExplicitly = false;
+  let replanTriggered = false;
+  let concludeReason: "budget" | "operator_replan" = "budget";
+
+  const consumeReplanHintsIfPending = async (): Promise<boolean> => {
+    if (replanTriggered) return true;
+    if (!opts.hintChannel?.hasReplanPending()) return false;
+    replanTriggered = true;
+    concludeReason = "operator_replan";
+    const hints = opts.hintChannel.drain();
+    if (hints.length > 0) {
+      await opts.onHintsDelivered?.(hints, {
+        mode: "execute",
+        outerRound: opts.step.outerRound,
+        stepId: opts.step.stepId,
+        deliveredVia: "execute_replan",
+      });
+    }
+    return true;
+  };
 
   const bashTool = createBashTool({
     sandbox: opts.sandbox,
@@ -170,23 +215,61 @@ export async function runExecute(opts: RunExecuteOptions): Promise<ExecuteOutcom
     signal: opts.signal,
     ...(opts.pauseGate ? { pauseGate: opts.pauseGate } : {}),
     beforeToolCall: async ({ toolCall }) => {
-      if (inConcludePhase && toolCall.name !== "submit_fact") {
+      await consumeReplanHintsIfPending();
+      if ((inConcludePhase || replanTriggered) && toolCall.name !== "submit_fact") {
         return {
           block: true,
-          reason:
-            "CONCLUDE phase active: bash and query_graph are disabled. Call submit_fact with finishStep=true now.",
+          reason: replanTriggered
+            ? "Operator requested immediate replanning in Decide: stop exploring and call submit_fact with finishStep=true now."
+            : "CONCLUDE phase active: bash and query_graph are disabled. Call submit_fact with finishStep=true now.",
         };
       }
       return undefined;
     },
-    afterToolCall: async ({ toolCall, isError }) => {
-      if (inConcludePhase && toolCall.name === "submit_fact" && !isError) {
-        return { terminate: true };
+    afterToolCall: async ({ toolCall, isError, result }) => {
+      if (toolCall.name === "submit_fact" && !isError) {
+        const details = result.details as SubmitFactToolDetails | undefined;
+        if (details?.finishStep) {
+          stepFinishedExplicitly = true;
+        }
+        if (inConcludePhase) {
+          return { terminate: true };
+        }
       }
       return undefined;
     },
-    onTurnComplete: ({ turnsUsed, turnToolCalls, lastAssistantMessage }) => {
+    ...(opts.hintChannel
+      ? {
+          getSteeringMessages: async () => {
+            if (
+              inConcludePhase ||
+              replanTriggered ||
+              stepFinishedExplicitly ||
+              !opts.hintChannel ||
+              opts.hintChannel.hasReplanPending()
+            ) {
+              return [];
+            }
+            const hints = opts.hintChannel.drain();
+            if (hints.length === 0) return [];
+            await opts.onHintsDelivered?.(hints, {
+              mode: "execute",
+              outerRound: opts.step.outerRound,
+              stepId: opts.step.stepId,
+              deliveredVia: "execute_steering",
+            });
+            const ts = Date.now();
+            return hints.map((h) => ({
+              role: "user" as const,
+              content: formatOperatorHintMessage(h, "execute"),
+              timestamp: ts,
+            }));
+          },
+        }
+      : {}),
+    onTurnComplete: async ({ turnsUsed, turnToolCalls, lastAssistantMessage }) => {
       if (
+        stepFinishedExplicitly ||
         opts.budget.isHardSafetyExceeded() ||
         lastAssistantMessage?.stopReason === "error" ||
         lastAssistantMessage?.stopReason === "aborted"
@@ -200,6 +283,14 @@ export async function runExecute(opts: RunExecuteOptions): Promise<ExecuteOutcom
           return "end";
         }
         return "continue";
+      }
+
+      if (await consumeReplanHintsIfPending()) {
+        if (bashCallsSinceLastFact > 0 && stepWrapUpGrace > 0) {
+          inConcludePhase = true;
+          return "continue";
+        }
+        return "end";
       }
 
       const shouldStopExploring =
@@ -225,7 +316,7 @@ export async function runExecute(opts: RunExecuteOptions): Promise<ExecuteOutcom
           messages: [
             {
               role: "user",
-              content: buildConcludePrompt(stepBashCalls, stepWrapUpGrace),
+              content: buildConcludePrompt(stepBashCalls, stepWrapUpGrace, concludeReason),
               timestamp: Date.now(),
             },
           ],
@@ -258,11 +349,13 @@ export async function runExecute(opts: RunExecuteOptions): Promise<ExecuteOutcom
   }
   if (!summary) {
     if (stagedFacts.length > 0) {
-      summary = `Staged ${stagedFacts.length} conditioned fact(s) across ${attempts.length} bash call(s)${inConcludePhase ? " (via conclude phase)" : ""}.`;
+      summary = `Staged ${stagedFacts.length} conditioned fact(s) across ${attempts.length} bash call(s)${replanTriggered ? " (replan requested by operator hint)" : inConcludePhase ? " (via conclude phase)" : ""}.`;
     } else if (loopRes.errorMessage) {
       summary = `Execute error: ${loopRes.errorMessage}`;
     } else if (status === "budget_stopped") {
       summary = `Budget exhausted after ${attempts.length} bash call(s).`;
+    } else if (replanTriggered) {
+      summary = `Paused step after ${attempts.length} bash call(s) (replan requested by operator hint).`;
     } else if (status === "max_turns") {
       summary = `Reached step budget (${stepBashBudget} bash / ${maxStepTurns} turns) with ${attempts.length} bash call(s) and 0 facts.`;
     } else {

@@ -111,6 +111,25 @@ export interface TraceToolCallEvent extends TraceEventBase {
   factValidation?: TraceFactValidationMeta;
 }
 
+/** Delivery mechanism recorded for mid-run operator hints. */
+export type OperatorHintDelivery =
+  | "decide_projection"
+  | "execute_steering"
+  | "execute_replan"
+  | "baseline_steering";
+
+/** Structured record of a live operator hint injected during a run. */
+export interface TraceOperatorHintEvent extends TraceEventBase {
+  type: "operator_hint";
+  hintId: string;
+  mode: TraceMode;
+  outerRound: number;
+  stepId?: string;
+  text: string;
+  replanNow: boolean;
+  deliveredVia: OperatorHintDelivery;
+}
+
 /** Optional V1 outer-loop phase boundary marker to align graph events with trace timeline. */
 export interface TraceRoundBoundaryEvent extends TraceEventBase {
   type: "round_boundary";
@@ -167,6 +186,8 @@ export interface RunMetrics {
   repeatBashCalls: number;
   /** Fraction of bash calls flagged `repeat: true` (0..1; null if 0 bash calls). */
   actionRepeatRate: number | null;
+  /** Number of mid-run operator hints injected (optional for backward compatibility). */
+  operatorHintCount?: number;
   wallTimeMs: number;
 }
 
@@ -183,6 +204,7 @@ export type TraceEvent =
   | TraceRunStartEvent
   | TraceLlmCallEvent
   | TraceToolCallEvent
+  | TraceOperatorHintEvent
   | TraceRoundBoundaryEvent
   | TraceRunEndEvent;
 
@@ -191,5 +213,6 @@ export type TraceEventInput =
   | Omit<TraceRunStartEvent, "seq" | "ts" | "runId" | "arch">
   | Omit<TraceLlmCallEvent, "seq" | "ts" | "runId" | "arch">
   | Omit<TraceToolCallEvent, "seq" | "ts" | "runId" | "arch">
+  | Omit<TraceOperatorHintEvent, "seq" | "ts" | "runId" | "arch">
   | Omit<TraceRoundBoundaryEvent, "seq" | "ts" | "runId" | "arch">
   | Omit<TraceRunEndEvent, "seq" | "ts" | "runId" | "arch">;

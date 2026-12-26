@@ -1,8 +1,9 @@
 import { existsSync } from "node:fs";
-import { mkdir, rename, rm, unlink, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, rename, rm, unlink, writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { dirname, join, resolve, sep } from "node:path";
+import type { KnownProvider, Message } from "@earendil-works/pi-ai";
 import { builtinModels } from "@earendil-works/pi-ai/providers/all";
 import {
   isValidEnvVarName,
@@ -17,11 +18,18 @@ import {
   resolveModelProfile,
   validateModelProfile,
 } from "../config/loader.js";
+import { RunHintChannel } from "../core/hint.js";
 import { runV1 } from "../core/outer-loop.js";
 import { RunPauseController } from "../core/pause.js";
+import {
+  buildSidecarContextMarkdown,
+  buildStructuredMarkdownReport,
+  type StructuredReportInput,
+} from "../inspect/formatter.js";
 import { runBaseline } from "../modes/baseline.js";
 import type { ModelProfile, RunArchitecture, TaskConfig } from "../types/config.js";
 import type { SandboxExecutor } from "../types/runtime.js";
+import type { TraceRunEndEvent, TraceRunStartEvent } from "../types/trace.js";
 import {
   BUILTIN_TASK_TEMPLATES,
   getBuiltinModelCatalog,
@@ -32,11 +40,14 @@ import {
   readSpilledOutput,
   UiHttpError,
   type ActiveRunInfo,
+  type UiChatMessage,
+  type UiRunDetail,
 } from "./data.js";
 import { renderUiHtml } from "./page.js";
 
 const MAX_BODY_BYTES = 1_048_576;
 const DEFAULT_MODEL_TEST_TIMEOUT_MS = 120_000;
+const MAX_CHAT_MESSAGE_CHARS = 4_000;
 const WRITABLE_LOCAL_CONFIG_RE = /^[a-zA-Z0-9._-]+\.local\.json$/;
 
 export interface UiServerOptions {
@@ -238,6 +249,135 @@ function generateRunId(taskId: string, arch: RunArchitecture): string {
   const safeTask = taskId.replace(/[^a-zA-Z0-9._-]+/g, "-").replace(/^-+|-+$/g, "") || "run";
   const stamp = new Date().toISOString().replace(/[:.]/g, "-");
   return `${safeTask}-${arch}-${stamp}`;
+}
+
+function buildReportInputFromDetail(detail: UiRunDetail): StructuredReportInput {
+  const runStart = detail.traceEvents.find(
+    (e): e is TraceRunStartEvent => e.type === "run_start",
+  );
+  const runEnd = [...detail.traceEvents]
+    .reverse()
+    .find((e): e is TraceRunEndEvent => e.type === "run_end");
+  const stopEv = detail.graphState?.stop ?? null;
+  const modelLabel = runStart
+    ? `${runStart.provider}/${runStart.modelId}`
+    : detail.snapshot
+      ? `${detail.snapshot.modelProfile.provider}/${detail.snapshot.modelProfile.modelId}`
+      : "unknown";
+  const stopReason = runEnd?.stopReason ?? stopEv?.reason ?? detail.summary?.stopReason;
+  const outcome = runEnd?.outcome ?? stopEv?.outcome ?? detail.summary?.outcome;
+  const summary = runEnd?.summary ?? stopEv?.summary ?? detail.summary?.summary;
+  const target = detail.graphState?.goal?.target ?? detail.snapshot?.task.target;
+  const objective = detail.graphState?.goal?.objective ?? detail.snapshot?.task.objective;
+  const sandboxImage = detail.snapshot?.task.sandbox.image;
+  const supportingFactIds = stopEv?.supportingFactIds ?? [];
+  return {
+    runId: detail.runId,
+    arch: detail.arch,
+    status: detail.status,
+    ...(objective !== undefined ? { objective } : {}),
+    ...(target !== undefined ? { target } : {}),
+    ...(sandboxImage !== undefined ? { sandboxImage } : {}),
+    modelLabel,
+    ...(summary !== undefined ? { summary } : {}),
+    ...(stopReason !== undefined ? { stopReason } : {}),
+    ...(outcome !== undefined ? { outcome } : {}),
+    supportingFactIds,
+    metrics: detail.metrics,
+    graphState: detail.graphState,
+    traceEvents: detail.traceEvents,
+    liveProgress: {
+      isRunning: detail.liveProgress.isRunning,
+      isPaused: detail.liveProgress.isPaused,
+      currentPhase: detail.liveProgress.currentPhase,
+      elapsedSec: detail.liveProgress.elapsedSec,
+      maxWallTimeSec: detail.liveProgress.maxWallTimeSec,
+      currentStepId: detail.liveProgress.currentStepId,
+      currentStepBashCalls: detail.liveProgress.currentStepBashCalls,
+      stepBashBudget: detail.liveProgress.stepBashBudget,
+      pendingHints: detail.liveProgress.pendingHints.map((h) => ({
+        hintId: h.hintId,
+        text: h.text,
+        replanNow: h.replanNow,
+      })),
+    },
+  };
+}
+
+async function resolveSidecarModel(
+  configsDir: string,
+  envFile: string,
+  detail: UiRunDetail,
+  requestedModelFile?: string,
+): Promise<{ profile: ModelProfile; resolved: ReturnType<typeof resolveModelProfile> }> {
+  if (requestedModelFile && requestedModelFile.trim()) {
+    const modelPath = resolveConfigPath(configsDir, requestedModelFile.trim());
+    try {
+      const profile = await loadModelProfile(modelPath);
+      return { profile, resolved: resolveModelProfile(profile) };
+    } catch (err) {
+      throw new UiHttpError(400, err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  const runStart = detail.traceEvents.find(
+    (e): e is TraceRunStartEvent => e.type === "run_start",
+  );
+  const targetProfileId = detail.snapshot?.modelProfile.profileId ?? runStart?.modelProfileId;
+  const targetProvider = detail.snapshot?.modelProfile.provider ?? runStart?.provider;
+  const targetModelId = detail.snapshot?.modelProfile.modelId ?? runStart?.modelId;
+
+  const configs = await listConfigs(configsDir, envFile);
+  const models = configs.models;
+  const exact = models.find(
+    (m) =>
+      m.profileId === targetProfileId &&
+      m.provider === targetProvider &&
+      m.modelId === targetModelId,
+  );
+  const byProfileId = targetProfileId
+    ? models.find((m) => m.profileId === targetProfileId)
+    : undefined;
+  const byProviderModel =
+    targetProvider && targetModelId
+      ? models.find((m) => m.provider === targetProvider && m.modelId === targetModelId)
+      : undefined;
+
+  const chosen = exact ?? byProfileId ?? byProviderModel;
+  if (chosen) {
+    try {
+      return { profile: chosen.raw, resolved: resolveModelProfile(chosen.raw) };
+    } catch (err) {
+      throw new UiHttpError(400, err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  if (targetProvider && targetModelId && builtinModels().getModel(targetProvider, targetModelId)) {
+    const builtinProfile: ModelProfile = {
+      profileId: targetProfileId || targetModelId,
+      mode: "builtin",
+      provider: targetProvider as KnownProvider,
+      modelId: targetModelId,
+    };
+    try {
+      return { profile: builtinProfile, resolved: resolveModelProfile(builtinProfile) };
+    } catch (err) {
+      throw new UiHttpError(400, err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  const fallback = models.find((m) => !m.readonly) ?? models[0];
+  if (!fallback) {
+    throw new UiHttpError(
+      400,
+      "No model profile found for sidecar Q&A. Configure a model in 配置中心 first.",
+    );
+  }
+  try {
+    return { profile: fallback.raw, resolved: resolveModelProfile(fallback.raw) };
+  } catch (err) {
+    throw new UiHttpError(400, err instanceof Error ? err.message : String(err));
+  }
 }
 
 export async function startUiServer(opts?: UiServerOptions): Promise<UiServerHandle> {
@@ -655,12 +795,14 @@ export async function startUiServer(opts?: UiServerOptions): Promise<UiServerHan
 
         const controller = new AbortController();
         const pauseController = new RunPauseController();
+        const hintChannel = new RunHintChannel();
         const info: ActiveRunInfo = {
           runId: requestedRunId,
           arch,
           startedAtMs: Date.now(),
           controller,
           pauseController,
+          hintChannel,
           taskId: task.taskId,
           modelProfileId: resolvedModel.profileId,
           provider: resolvedModel.model.provider,
@@ -675,6 +817,7 @@ export async function startUiServer(opts?: UiServerOptions): Promise<UiServerHan
           ...(keepContainer ? { keepContainer: true } : {}),
           signal: controller.signal,
           pauseGate: pauseController,
+          hintChannel,
           ...(opts?.createSandbox ? { createSandbox: opts.createSandbox } : {}),
         };
 
@@ -697,6 +840,203 @@ export async function startUiServer(opts?: UiServerOptions): Promise<UiServerHan
           status: "started",
           ...(savedTaskFile ? { savedTaskFile } : {}),
         });
+        return;
+      }
+
+      const reportMatch = pathname.match(/^\/api\/runs\/([^/]+)\/report$/);
+      if (method === "GET" && reportMatch) {
+        const runId = decodeURIComponent(reportMatch[1]!);
+        const detail = await loadRunDetail(runsDir, runId, activeRuns);
+        const markdown = buildStructuredMarkdownReport(buildReportInputFromDetail(detail));
+        const filename = `${runId}-report.md`;
+        if (parsedUrl.searchParams.get("download") === "1") {
+          res.writeHead(200, {
+            "content-type": "text/markdown; charset=utf-8",
+            "content-disposition": `attachment; filename="${filename}"`,
+            "cache-control": "no-store",
+          });
+          res.end(markdown);
+          return;
+        }
+        sendJson(res, 200, {
+          runId,
+          filename,
+          markdown,
+          generatedAt: new Date().toISOString(),
+        });
+        return;
+      }
+
+      const chatMatch = pathname.match(/^\/api\/runs\/([^/]+)\/chat$/);
+      if (chatMatch && (method === "GET" || method === "POST" || method === "DELETE")) {
+        const runId = decodeURIComponent(chatMatch[1]!);
+        if (!isSafeRunId(runId)) {
+          throw new UiHttpError(400, "Invalid runId.");
+        }
+        const chatPath = join(resolve(runsDir), runId, "chat.jsonl");
+        if (method === "GET") {
+          const detail = await loadRunDetail(runsDir, runId, activeRuns);
+          sendJson(res, 200, { runId, messages: detail.chatMessages });
+          return;
+        }
+        if (method === "DELETE") {
+          const runDir = join(resolve(runsDir), runId);
+          if (!existsSync(runDir) && !activeRuns.has(runId)) {
+            throw new UiHttpError(404, `Run not found: ${runId}`);
+          }
+          await rm(chatPath, { force: true });
+          sendJson(res, 200, { runId, cleared: true });
+          return;
+        }
+
+        const detail = await loadRunDetail(runsDir, runId, activeRuns);
+        const body = (await readJsonBody(req)) as { message?: unknown; modelFile?: unknown };
+        if (typeof body.message !== "string") {
+          throw new UiHttpError(400, "message must be a string.");
+        }
+        const trimmedMessage = body.message.trim();
+        if (!trimmedMessage) {
+          throw new UiHttpError(400, "message cannot be empty.");
+        }
+        if (trimmedMessage.length > MAX_CHAT_MESSAGE_CHARS) {
+          throw new UiHttpError(
+            400,
+            `message exceeds ${MAX_CHAT_MESSAGE_CHARS} characters.`,
+          );
+        }
+        const requestedModelFile =
+          typeof body.modelFile === "string" && body.modelFile.trim()
+            ? body.modelFile.trim()
+            : undefined;
+        const { profile, resolved } = await resolveSidecarModel(
+          configsDir,
+          envFile,
+          detail,
+          requestedModelFile,
+        );
+        const effectiveTimeoutMs =
+          typeof profile.timeoutMs === "number" &&
+          Number.isFinite(profile.timeoutMs) &&
+          profile.timeoutMs > 0
+            ? Math.floor(profile.timeoutMs)
+            : DEFAULT_MODEL_TEST_TIMEOUT_MS;
+
+        const clientAbort = new AbortController();
+        const onResClose = () => {
+          if (!res.writableEnded) clientAbort.abort();
+        };
+        res.once("close", onResClose);
+        const timeoutSignal = AbortSignal.timeout(effectiveTimeoutMs);
+        const combinedSignal = AbortSignal.any([clientAbort.signal, timeoutSignal]);
+
+        const sidecarSystem = [
+          "You are a read-only sidecar assistant for the Drink evaluation console.",
+          "You answer operator questions about progress, bottlenecks, verified evidence, excluded paths, and structured summary reports using ONLY the provided run snapshot below.",
+          "Rules:",
+          "1. You do NOT have bash access and cannot modify the running execution. Never claim you ran commands or changed the run state.",
+          "2. Ground every factual statement strictly in the provided Facts (`condition` / `rawObservation`), Steps, Action Timeline, and Operator Hints. State clearly if something has not been tested or recorded yet.",
+          "3. If the operator wants to steer a running task, give concise actionable suggestions they can copy into Hint mode.",
+          "4. Reply in the same language as the operator's latest question (default to clear, structured Chinese if asked in Chinese).",
+          "",
+          buildSidecarContextMarkdown(buildReportInputFromDetail(detail)),
+        ].join("\n");
+
+        const history = detail.chatMessages.slice(-12);
+        const messages: Message[] = [
+          { role: "system", content: sidecarSystem, timestamp: Date.now() },
+        ];
+        for (const m of history) {
+          const ts = Date.parse(m.ts) || Date.now();
+          if (m.role === "user") {
+            messages.push({ role: "user", content: m.content, timestamp: ts });
+          } else {
+            messages.push({
+              role: "assistant",
+              content: [{ type: "text", text: m.content }],
+              api: resolved.model.api,
+              provider: resolved.model.provider,
+              model: resolved.model.id,
+              usage: {
+                input: 0,
+                output: 0,
+                cacheRead: 0,
+                cacheWrite: 0,
+                totalTokens: 0,
+                cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+              },
+              stopReason: "stop",
+              timestamp: ts,
+            });
+          }
+        }
+        const userTs = new Date().toISOString();
+        messages.push({ role: "user", content: trimmedMessage, timestamp: Date.now() });
+
+        const startedAt = Date.now();
+        try {
+          const resp = await resolved.models.completeSimple(
+            resolved.model,
+            { messages },
+            {
+              ...(resolved.apiKey !== undefined ? { apiKey: resolved.apiKey } : {}),
+              maxTokens: Math.min(resolved.maxTokens ?? 2048, 4096),
+              timeoutMs: effectiveTimeoutMs,
+              signal: combinedSignal,
+            },
+          );
+          const latencyMs = Date.now() - startedAt;
+          if (resp.stopReason === "error" || resp.stopReason === "aborted") {
+            const errText = timeoutSignal.aborted
+              ? `Sidecar request timed out after ${effectiveTimeoutMs}ms.`
+              : (resp.errorMessage ?? `Model returned stopReason=${resp.stopReason}`);
+            throw new UiHttpError(timeoutSignal.aborted ? 504 : 502, errText);
+          }
+          const replyText =
+            resp.content
+              .filter((c) => c.type === "text")
+              .map((c) => c.text)
+              .join("\n")
+              .trim() || "(empty reply)";
+
+          const baseIdx = detail.chatMessages.length;
+          const userMsg: UiChatMessage = {
+            id: `c${String(baseIdx + 1).padStart(3, "0")}`,
+            role: "user",
+            content: trimmedMessage,
+            ts: userTs,
+          };
+          const assistantMsg: UiChatMessage = {
+            id: `c${String(baseIdx + 2).padStart(3, "0")}`,
+            role: "assistant",
+            content: replyText,
+            ts: new Date().toISOString(),
+            modelLabel: `${resolved.model.provider}/${resp.model || resolved.model.id}`,
+            latencyMs,
+            usage: {
+              input: resp.usage.input ?? 0,
+              output: resp.usage.output ?? 0,
+              totalTokens:
+                resp.usage.totalTokens > 0
+                  ? resp.usage.totalTokens
+                  : (resp.usage.input ?? 0) + (resp.usage.output ?? 0),
+            },
+          };
+
+          await mkdir(join(resolve(runsDir), runId), { recursive: true });
+          await appendFile(
+            chatPath,
+            `${JSON.stringify(userMsg)}\n${JSON.stringify(assistantMsg)}\n`,
+            "utf8",
+          );
+          sendJson(res, 200, {
+            runId,
+            userMessage: userMsg,
+            assistantMessage: assistantMsg,
+            messages: [...detail.chatMessages, userMsg, assistantMsg],
+          });
+        } finally {
+          res.off("close", onResClose);
+        }
         return;
       }
 
@@ -740,6 +1080,35 @@ export async function startUiServer(opts?: UiServerOptions): Promise<UiServerHan
         }
         active.pauseController?.resume();
         sendJson(res, 200, { runId, paused: false });
+        return;
+      }
+
+      const hintMatch = pathname.match(/^\/api\/runs\/([^/]+)\/hint$/);
+      if (method === "POST" && hintMatch) {
+        const runId = decodeURIComponent(hintMatch[1]!);
+        if (!isSafeRunId(runId)) {
+          throw new UiHttpError(400, "Invalid runId.");
+        }
+        const active = activeRuns.get(runId);
+        if (!active || !active.hintChannel) {
+          throw new UiHttpError(404, `No active UI-managed run found for ${runId}.`);
+        }
+        const body = (await readJsonBody(req)) as { text?: unknown; replanNow?: unknown };
+        if (typeof body.text !== "string") {
+          throw new UiHttpError(400, "Hint text must be a string.");
+        }
+        const replanNow = active.arch === "v1" && Boolean(body.replanNow);
+        let hint;
+        try {
+          hint = active.hintChannel.enqueue(body.text, replanNow);
+        } catch (err) {
+          throw new UiHttpError(400, err instanceof Error ? err.message : String(err));
+        }
+        sendJson(res, 200, {
+          runId,
+          hint,
+          pendingCount: active.hintChannel.getPendingCount(),
+        });
         return;
       }
 

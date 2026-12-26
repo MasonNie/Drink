@@ -11,8 +11,10 @@ import { runExecute } from "../modes/execute.js";
 import { DockerSandboxExecutor } from "../sandbox/docker.js";
 import { TraceCollector } from "../trace/collector.js";
 import { DefaultBudgetTracker } from "./budget.js";
+import type { OperatorHintRequest, RunHintChannel } from "./hint.js";
 import type { PauseGate } from "./pause.js";
 import { prepareRunDir } from "./run-dir.js";
+import type { OperatorHintDelivery, TraceMode } from "../types/trace.js";
 
 export interface RunV1Options {
   runsDir?: string;
@@ -21,6 +23,7 @@ export interface RunV1Options {
   overwrite?: boolean;
   signal?: AbortSignal;
   pauseGate?: PauseGate;
+  hintChannel?: RunHintChannel;
   /** Optional sandbox factory override for testing. */
   createSandbox?: (runId: string, hostWorkspaceDir: string) => Promise<SandboxExecutor>;
 }
@@ -125,6 +128,38 @@ export async function runV1(
         effectiveSandboxCfg.truncation?.maxLines ?? DEFAULT_TRUNCATION_CONFIG.maxLines,
     });
 
+    const persistHints = async (
+      hints: readonly OperatorHintRequest[],
+      ctx: {
+        mode: TraceMode;
+        outerRound: number;
+        stepId?: string;
+        deliveredVia: OperatorHintDelivery;
+      },
+    ): Promise<void> => {
+      for (const h of hints) {
+        await graph.append({
+          type: "operator_hint",
+          hintId: h.hintId,
+          outerRound: ctx.outerRound,
+          ...(ctx.stepId ? { stepId: ctx.stepId } : {}),
+          text: h.text,
+          replanNow: h.replanNow,
+          deliveredVia: ctx.deliveredVia,
+        });
+        await trace.emit({
+          type: "operator_hint",
+          hintId: h.hintId,
+          mode: ctx.mode,
+          outerRound: ctx.outerRound,
+          ...(ctx.stepId ? { stepId: ctx.stepId } : {}),
+          text: h.text,
+          replanNow: h.replanNow,
+          deliveredVia: ctx.deliveredVia,
+        });
+      }
+    };
+
     while (true) {
       await options?.pauseGate?.waitIfPaused(options?.signal);
 
@@ -142,6 +177,15 @@ export async function runV1(
 
       budget.recordOuterRound();
       const outerRound = budget.snapshot().outerRounds;
+
+      if (options?.hintChannel?.hasPending()) {
+        const pendingHints = options.hintChannel.drain();
+        await persistHints(pendingHints, {
+          mode: "decide",
+          outerRound,
+          deliveredVia: "decide_projection",
+        });
+      }
 
       // Phase 1: Serial Decide from clean graph projection.
       const decideRes = await runDecide({
@@ -177,6 +221,16 @@ export async function runV1(
           summary = decideRes.errorMessage ?? "Decide failed to produce a valid decision.";
         }
         break;
+      }
+
+      if (!budget.isRunBudgetExceeded() && options?.hintChannel?.hasPending()) {
+        const shouldReplanNow =
+          options.hintChannel.hasReplanPending() ||
+          (decideRes.decision.kind === "stop_task" &&
+            decideRes.decision.outcome !== "achieved");
+        if (shouldReplanNow) {
+          continue;
+        }
       }
 
       if (decideRes.decision.kind === "stop_task") {
@@ -220,6 +274,9 @@ export async function runV1(
         trace,
         signal: options?.signal,
         ...(options?.pauseGate ? { pauseGate: options.pauseGate } : {}),
+        ...(options?.hintChannel
+          ? { hintChannel: options.hintChannel, onHintsDelivered: persistHints }
+          : {}),
       });
 
       // Phase 3: Outer loop atomically persists validated Facts and step completion.
