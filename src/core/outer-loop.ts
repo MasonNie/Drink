@@ -11,6 +11,7 @@ import { runExecute } from "../modes/execute.js";
 import { DockerSandboxExecutor } from "../sandbox/docker.js";
 import { TraceCollector } from "../trace/collector.js";
 import { DefaultBudgetTracker } from "./budget.js";
+import type { PauseGate } from "./pause.js";
 import { prepareRunDir } from "./run-dir.js";
 
 export interface RunV1Options {
@@ -19,6 +20,7 @@ export interface RunV1Options {
   keepContainer?: boolean;
   overwrite?: boolean;
   signal?: AbortSignal;
+  pauseGate?: PauseGate;
   /** Optional sandbox factory override for testing. */
   createSandbox?: (runId: string, hostWorkspaceDir: string) => Promise<SandboxExecutor>;
 }
@@ -66,7 +68,7 @@ export async function runV1(
     "utf8",
   );
 
-  const budget = new DefaultBudgetTracker(task.budget, startedAtMs);
+  const budget = new DefaultBudgetTracker(task.budget, startedAtMs, options?.pauseGate);
   const graph = new GraphStore(graphPath, runId);
   const trace = new TraceCollector(tracePath, runId, "v1");
   const goalId = "g001";
@@ -124,6 +126,8 @@ export async function runV1(
     });
 
     while (true) {
+      await options?.pauseGate?.waitIfPaused(options?.signal);
+
       if (options?.signal?.aborted) {
         stopReason = "aborted";
         summary = "Run aborted by signal.";
@@ -148,6 +152,7 @@ export async function runV1(
         budget,
         trace,
         signal: options?.signal,
+        ...(options?.pauseGate ? { pauseGate: options.pauseGate } : {}),
       });
 
       await trace.emit({
@@ -196,6 +201,13 @@ export async function runV1(
 
       const stepNode = graph.getState().steps[stepId] as StepNode;
 
+      await options?.pauseGate?.waitIfPaused(options?.signal);
+      if (options?.signal?.aborted) {
+        stopReason = "aborted";
+        summary = "Run aborted before Execute.";
+        break;
+      }
+
       // Phase 2: Execute with read-only graph view.
       const execRes = await runExecute({
         step: stepNode,
@@ -207,6 +219,7 @@ export async function runV1(
         budget,
         trace,
         signal: options?.signal,
+        ...(options?.pauseGate ? { pauseGate: options.pauseGate } : {}),
       });
 
       // Phase 3: Outer loop atomically persists validated Facts and step completion.
@@ -276,7 +289,7 @@ export async function runV1(
     totalTokensUsed: trace.getCumulativeTokens(),
   });
 
-  const wallTimeMs = Date.now() - startedAtMs;
+  const wallTimeMs = finalBudget.elapsedMs;
   const metrics = computeRunMetrics(trace.getAllEvents(), graph.getEvents(), wallTimeMs);
 
   await trace.emit({

@@ -4,6 +4,7 @@ import type { ResolvedModelConfig, TaskConfig } from "../types/config.js";
 import type { StopReasonKind } from "../types/graph.js";
 import type { RunResult, SandboxExecutor } from "../types/runtime.js";
 import { DefaultBudgetTracker } from "../core/budget.js";
+import type { PauseGate } from "../core/pause.js";
 import { prepareRunDir } from "../core/run-dir.js";
 import { computeRunMetrics } from "../inspect/metrics.js";
 import { DEFAULT_TRUNCATION_CONFIG } from "../config/loader.js";
@@ -55,6 +56,7 @@ export interface RunBaselineOptions {
   keepContainer?: boolean;
   overwrite?: boolean;
   signal?: AbortSignal;
+  pauseGate?: PauseGate;
   /** Optional sandbox factory override for testing. */
   createSandbox?: (runId: string, hostWorkspaceDir: string) => Promise<SandboxExecutor>;
 }
@@ -101,7 +103,7 @@ export async function runBaseline(
     "utf8",
   );
 
-  const budget = new DefaultBudgetTracker(task.budget, startedAtMs);
+  const budget = new DefaultBudgetTracker(task.budget, startedAtMs, options?.pauseGate);
   const trace = new TraceCollector(tracePath, runId, "baseline");
   const sessionSeenSignatures = new Map<string, string>();
   const maxBaselineTurns =
@@ -167,6 +169,7 @@ export async function runBaseline(
       budget,
       trace,
       signal: options?.signal,
+      ...(options?.pauseGate ? { pauseGate: options.pauseGate } : {}),
     });
 
     if (loopRes.aborted) {
@@ -196,7 +199,7 @@ export async function runBaseline(
     await sandbox?.dispose();
   }
 
-  const wallTimeMs = Date.now() - startedAtMs;
+  const wallTimeMs = budget.snapshot().elapsedMs;
   const metrics = computeRunMetrics(trace.getAllEvents(), undefined, wallTimeMs);
 
   await trace.emit({

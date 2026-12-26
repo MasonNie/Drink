@@ -4,9 +4,12 @@ import type {
   AgentLoopConfig,
   AgentMessage,
   AgentTool,
+  StreamFn,
 } from "@earendil-works/pi-agent-core";
 import { runAgentLoop } from "@earendil-works/pi-agent-core";
+import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";
 import type { AssistantMessage, Message, SystemMessage, UserMessage } from "@earendil-works/pi-ai";
+import type { PauseGate } from "../core/pause.js";
 import type { ResolvedModelConfig } from "../types/config.js";
 import type { BudgetTracker } from "../types/runtime.js";
 import type { TraceMode } from "../types/trace.js";
@@ -24,6 +27,7 @@ export interface RunSinglePhaseLoopOptions {
   budget: BudgetTracker;
   trace: TraceCollector;
   signal?: AbortSignal;
+  pauseGate?: PauseGate;
   beforeToolCall?: AgentLoopConfig["beforeToolCall"];
   afterToolCall?: AgentLoopConfig["afterToolCall"];
   prepareNextTurn?: AgentLoopConfig["prepareNextTurn"];
@@ -79,7 +83,36 @@ export async function runSinglePhaseLoop(
   const pendingArgs = new Map<string, unknown>();
 
   const baseStreamFn = resolvedModel.models.streamSimple.bind(resolvedModel.models);
-  const tracedStreamFn = trace.createTracedStreamFn(baseStreamFn);
+  const rawTracedStreamFn = trace.createTracedStreamFn(baseStreamFn);
+  const tracedStreamFn: StreamFn = (model, transcriptContext, streamOpts) => {
+    if (streamOpts?.signal?.aborted || opts.signal?.aborted) {
+      const s = createAssistantMessageEventStream();
+      const abortedMsg: AssistantMessage = {
+        role: "assistant",
+        content: [],
+        api: model.api,
+        provider: model.provider,
+        model: model.id,
+        usage: {
+          input: 0,
+          output: 0,
+          cacheRead: 0,
+          cacheWrite: 0,
+          totalTokens: 0,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+        },
+        stopReason: "aborted",
+        errorMessage: "Request aborted while paused.",
+        timestamp: Date.now(),
+      };
+      queueMicrotask(() => {
+        s.push({ type: "error", reason: "aborted", error: abortedMsg });
+        s.end();
+      });
+      return s;
+    }
+    return rawTracedStreamFn(model, transcriptContext, streamOpts);
+  };
 
   const reasoning =
     resolvedModel.thinkingLevel && resolvedModel.thinkingLevel !== "off"
@@ -94,7 +127,28 @@ export async function runSinglePhaseLoop(
     ...(resolvedModel.temperature !== undefined ? { temperature: resolvedModel.temperature } : {}),
     ...(resolvedModel.maxTokens !== undefined ? { maxTokens: resolvedModel.maxTokens } : {}),
     ...(resolvedModel.timeoutMs !== undefined ? { timeoutMs: resolvedModel.timeoutMs } : {}),
-    ...(opts.beforeToolCall ? { beforeToolCall: opts.beforeToolCall } : {}),
+    ...(opts.pauseGate
+      ? {
+          prepareRequest: async (_req, signal) => {
+            await opts.pauseGate!.waitIfPaused(signal ?? opts.signal);
+            return undefined;
+          },
+        }
+      : {}),
+    ...(opts.pauseGate || opts.beforeToolCall
+      ? {
+          beforeToolCall: async (ctx, signal) => {
+            const effSignal = signal ?? opts.signal;
+            if (opts.pauseGate) {
+              await opts.pauseGate.waitIfPaused(effSignal);
+              if (effSignal?.aborted) {
+                return { block: true, reason: "Run aborted while paused.", terminate: true };
+              }
+            }
+            return opts.beforeToolCall ? opts.beforeToolCall(ctx, signal) : undefined;
+          },
+        }
+      : {}),
     ...(opts.afterToolCall ? { afterToolCall: opts.afterToolCall } : {}),
     ...(opts.prepareNextTurn ? { prepareNextTurn: opts.prepareNextTurn } : {}),
     convertToLlm: (messages: AgentMessage[]): Message[] =>

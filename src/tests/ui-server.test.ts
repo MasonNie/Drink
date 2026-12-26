@@ -343,6 +343,13 @@ test("UI server serves offline HTML with valid JS, lists/inspects live & done ru
       assert.ok(html.includes("一屏适配"));
       assert.ok(html.includes("删除记录"));
       assert.ok(html.includes("data-delete-run"));
+      assert.ok(html.includes("继续运行"));
+      assert.ok(html.includes("btnPauseRun"));
+      assert.ok(html.includes("取消测试"));
+      assert.ok(html.includes("cfgTemplate"));
+      assert.ok(html.includes("cfgTaskId"));
+      assert.ok(html.includes("cfgSaveTask"));
+      assert.ok(html.includes("复用配置"));
       assert.ok(!html.includes("fonts.googleapis"));
       assert.ok(!html.includes("cdn.jsdelivr"));
       assert.ok(!html.includes("unpkg.com"));
@@ -426,9 +433,12 @@ test("UI server serves offline HTML with valid JS, lists/inspects live & done ru
       const cfgText = await cfgRes.text();
       assert.ok(!cfgText.includes(secretKeyValue));
       const cfgJson = JSON.parse(cfgText) as {
+        templates: Array<{ id: string; builtin: boolean }>;
         tasks: Array<{ file: string }>;
         models: Array<{ file: string; apiKeyEnv: string; apiKeySet: boolean }>;
       };
+      assert.ok(cfgJson.templates.length >= 3);
+      assert.ok(cfgJson.templates.some((t) => t.id === "builtin:standard" && t.builtin === true));
       assert.equal(cfgJson.tasks[0]?.file, "task.local.json");
       assert.equal(cfgJson.models[0]?.apiKeyEnv, "DRINK_UI_TEST_KEY");
       assert.equal(cfgJson.models[0]?.apiKeySet, true);
@@ -737,3 +747,512 @@ test("UI Config Center manages local task/model configs, isolates .env.local sec
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test("UI model connectivity test honors timeoutMs (default 120s instead of 20s)", async () => {
+  const root = await mkdtemp(join(tmpdir(), "drink-ui-timeout-"));
+  const runsDir = join(root, "runs");
+  const configsDir = join(root, "configs");
+  const envFile = join(root, ".env.local");
+  await mkdir(runsDir, { recursive: true });
+  await mkdir(configsDir, { recursive: true });
+
+  const mockLlm = createServer((req, res) => {
+    if (req.url === "/v1/slow/chat/completions" && req.method === "POST") {
+      const timer = setTimeout(() => {
+        if (res.writableEnded || res.destroyed) return;
+        res.writeHead(200, { "content-type": "text/event-stream; charset=utf-8" });
+        const chunk1 = {
+          id: "chatcmpl-slow-1",
+          object: "chat.completion.chunk",
+          created: Math.floor(Date.now() / 1000),
+          model: "slow-model",
+          choices: [{ index: 0, delta: { role: "assistant", content: "OK" }, finish_reason: null }],
+        };
+        const chunk2 = {
+          id: "chatcmpl-slow-1",
+          object: "chat.completion.chunk",
+          created: Math.floor(Date.now() / 1000),
+          model: "slow-model",
+          choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
+          usage: { prompt_tokens: 4, completion_tokens: 1, total_tokens: 5 },
+        };
+        res.write(`data: ${JSON.stringify(chunk1)}\n\n`);
+        res.write(`data: ${JSON.stringify(chunk2)}\n\n`);
+        res.end("data: [DONE]\n\n");
+      }, 300);
+      res.once("close", () => clearTimeout(timer));
+      return;
+    }
+    res.writeHead(404);
+    res.end("not found");
+  });
+  await new Promise<void>((resolve) => mockLlm.listen(0, "127.0.0.1", resolve));
+  const mockPort = (mockLlm.address() as AddressInfo).port;
+
+  const handle = await startUiServer({ host: "127.0.0.1", port: 0, runsDir, configsDir, envFile });
+  try {
+    const baseProfile = {
+      profileId: "slow-profile",
+      mode: "custom",
+      provider: "mock-slow",
+      modelId: "slow-model",
+      api: "openai-completions",
+      baseUrl: `http://127.0.0.1:${mockPort}/v1/slow`,
+      contextWindow: 32000,
+      maxTokens: 1024,
+    };
+
+    // Short explicit timeoutMs triggers timeout cleanly
+    const failRes = await fetch(handle.url + "/api/configs/models/test", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ profile: { ...baseProfile, timeoutMs: 80 } }),
+    });
+    assert.equal(failRes.status, 200);
+    const failJson = (await failRes.json()) as { ok: boolean; timeoutMs: number; error?: string };
+    assert.equal(failJson.ok, false);
+    assert.equal(failJson.timeoutMs, 80);
+    assert.ok((failJson.error ?? "").includes("80ms"), `unexpected error: ${failJson.error}`);
+
+    // Higher explicit timeoutMs succeeds
+    const okRes = await fetch(handle.url + "/api/configs/models/test", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ profile: { ...baseProfile, timeoutMs: 5000 } }),
+    });
+    assert.equal(okRes.status, 200);
+    const okJson = (await okRes.json()) as { ok: boolean; timeoutMs: number; preview?: string };
+    assert.equal(okJson.ok, true);
+    assert.equal(okJson.timeoutMs, 5000);
+    assert.ok((okJson.preview ?? "").includes("OK"));
+
+    // Omitting timeoutMs defaults to 120000ms (not 20000ms)
+    const defRes = await fetch(handle.url + "/api/configs/models/test", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ profile: baseProfile }),
+    });
+    assert.equal(defRes.status, 200);
+    const defJson = (await defRes.json()) as { ok: boolean; timeoutMs: number };
+    assert.equal(defJson.ok, true);
+    assert.equal(defJson.timeoutMs, 120_000);
+  } finally {
+    await handle.close();
+    mockLlm.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("UI pause/resume/abort-while-paused works cleanly on active runs", async () => {
+  const root = await mkdtemp(join(tmpdir(), "drink-ui-pause-"));
+  const runsDir = join(root, "runs");
+  const configsDir = join(root, "configs");
+  const envFile = join(root, ".env.local");
+  await mkdir(runsDir, { recursive: true });
+  await mkdir(configsDir, { recursive: true });
+
+  let callCount = 0;
+  let toolStarted = false;
+  let releaseTool!: () => void;
+  let toolGate = new Promise<void>((r) => {
+    releaseTool = r;
+  });
+
+  const mockLlm = createServer((req, res) => {
+    if (req.url === "/v1/chat/completions" && req.method === "POST") {
+      callCount += 1;
+      const idx = callCount;
+      res.writeHead(200, { "content-type": "text/event-stream; charset=utf-8" });
+      if (idx % 2 === 1) {
+        // Odd request: trigger a bash tool call
+        const chunks = [
+          {
+            id: `chatcmpl-p-${idx}`,
+            object: "chat.completion.chunk",
+            created: Math.floor(Date.now() / 1000),
+            model: "pause-model",
+            choices: [
+              {
+                index: 0,
+                delta: {
+                  role: "assistant",
+                  tool_calls: [
+                    {
+                      index: 0,
+                      id: `call_pause_${idx}`,
+                      type: "function",
+                      function: { name: "bash", arguments: '{"command":"echo hi"}' },
+                    },
+                  ],
+                },
+                finish_reason: null,
+              },
+            ],
+          },
+          {
+            id: `chatcmpl-p-${idx}`,
+            object: "chat.completion.chunk",
+            created: Math.floor(Date.now() / 1000),
+            model: "pause-model",
+            choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }],
+            usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
+          },
+        ];
+        for (const c of chunks) res.write(`data: ${JSON.stringify(c)}\n\n`);
+        res.end("data: [DONE]\n\n");
+        return;
+      }
+      // Even request: finish cleanly
+      const chunks = [
+        {
+          id: `chatcmpl-p-${idx}`,
+          object: "chat.completion.chunk",
+          created: Math.floor(Date.now() / 1000),
+          model: "pause-model",
+          choices: [{ index: 0, delta: { role: "assistant", content: "DONE" }, finish_reason: null }],
+        },
+        {
+          id: `chatcmpl-p-${idx}`,
+          object: "chat.completion.chunk",
+          created: Math.floor(Date.now() / 1000),
+          model: "pause-model",
+          choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
+          usage: { prompt_tokens: 10, completion_tokens: 2, total_tokens: 12 },
+        },
+      ];
+      for (const c of chunks) res.write(`data: ${JSON.stringify(c)}\n\n`);
+      res.end("data: [DONE]\n\n");
+      return;
+    }
+    res.writeHead(404);
+    res.end("not found");
+  });
+  await new Promise<void>((resolve) => mockLlm.listen(0, "127.0.0.1", resolve));
+  const mockPort = (mockLlm.address() as AddressInfo).port;
+
+  await writeFile(
+    join(configsDir, "pause-task.local.json"),
+    JSON.stringify({
+      taskId: "pause-task",
+      objective: "Verify pause and resume",
+      target: { name: "local", endpoints: ["http://127.0.0.1:8080"] },
+      sandbox: { image: "fake" },
+      budget: { maxWallTimeSec: 60 },
+    }),
+    "utf8",
+  );
+  await writeFile(
+    join(configsDir, "pause-model.local.json"),
+    JSON.stringify({
+      profileId: "pause-profile",
+      mode: "custom",
+      provider: "mock-pause",
+      modelId: "pause-model",
+      api: "openai-completions",
+      baseUrl: `http://127.0.0.1:${mockPort}/v1`,
+      contextWindow: 32000,
+      maxTokens: 1024,
+    }),
+    "utf8",
+  );
+
+  const handle = await startUiServer({
+    host: "127.0.0.1",
+    port: 0,
+    runsDir,
+    configsDir,
+    envFile,
+    createSandbox: async (_runId, hostWorkspaceDir) => ({
+      containerId: "fake-container",
+      hostWorkspaceDir,
+      containerWorkspaceDir: "/workspace",
+      config: { image: "fake" },
+      execBash: async (command) => {
+        toolStarted = true;
+        await toolGate;
+        return {
+          command,
+          stdout: "hi\n",
+          stderr: "",
+          combinedOutput: "hi\n",
+          exitCode: 0,
+          timedOut: false,
+          durationMs: 5,
+        };
+      },
+      dispose: async () => {},
+    }),
+  });
+
+  async function waitForDetail(
+    runId: string,
+    pred: (d: { status: string; liveProgress: { isPaused: boolean; pauseWaiting: boolean } }) => boolean,
+  ) {
+    for (let i = 0; i < 60; i += 1) {
+      const r = await fetch(handle.url + "/api/runs/" + encodeURIComponent(runId));
+      if (r.status === 200) {
+        const j = (await r.json()) as {
+          status: string;
+          liveProgress: { isPaused: boolean; pauseWaiting: boolean };
+        };
+        if (pred(j)) return j;
+      }
+      await new Promise((res) => setTimeout(res, 25));
+    }
+    throw new Error(`Timed out waiting for expected state on ${runId}`);
+  }
+
+  try {
+    // 1. Start run #1, pause during tool call, verify paused state + 409 delete guard, then resume to completion
+    const start1 = await fetch(handle.url + "/api/runs/start", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        arch: "baseline",
+        taskFile: "pause-task.local.json",
+        modelFile: "pause-model.local.json",
+        runId: "pause-run-1",
+      }),
+    });
+    assert.equal(start1.status, 202);
+
+    for (let i = 0; i < 60 && !toolStarted; i += 1) {
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    assert.equal(toolStarted, true);
+
+    const pRes1 = await fetch(handle.url + "/api/runs/pause-run-1/pause", { method: "POST" });
+    assert.equal(pRes1.status, 200);
+    releaseTool();
+
+    const pausedDetail = await waitForDetail(
+      "pause-run-1",
+      (d) => d.status === "paused" && d.liveProgress.isPaused && d.liveProgress.pauseWaiting,
+    );
+    assert.equal(pausedDetail.status, "paused");
+
+    const delWhilePaused = await fetch(handle.url + "/api/runs/pause-run-1", { method: "DELETE" });
+    assert.equal(delWhilePaused.status, 409);
+
+    const res1 = await fetch(handle.url + "/api/runs/pause-run-1/resume", { method: "POST" });
+    assert.equal(res1.status, 200);
+
+    const doneDetail = await waitForDetail("pause-run-1", (d) => d.status === "completed");
+    assert.equal(doneDetail.status, "completed");
+
+    // 2. Start run #2, pause until parked, then abort cleanly
+    toolStarted = false;
+    toolGate = new Promise<void>((r) => {
+      releaseTool = r;
+    });
+    const start2 = await fetch(handle.url + "/api/runs/start", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        arch: "baseline",
+        taskFile: "pause-task.local.json",
+        modelFile: "pause-model.local.json",
+        runId: "pause-run-2",
+      }),
+    });
+    assert.equal(start2.status, 202);
+
+    for (let i = 0; i < 60 && !toolStarted; i += 1) {
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    assert.equal(toolStarted, true);
+
+    await fetch(handle.url + "/api/runs/pause-run-2/pause", { method: "POST" });
+    releaseTool();
+
+    await waitForDetail(
+      "pause-run-2",
+      (d) => d.status === "paused" && d.liveProgress.pauseWaiting,
+    );
+
+    const abortRes = await fetch(handle.url + "/api/runs/pause-run-2/abort", { method: "POST" });
+    assert.equal(abortRes.status, 200);
+
+    const abortedDetail = await waitForDetail("pause-run-2", (d) => d.status === "aborted");
+    assert.equal(abortedDetail.status, "aborted");
+  } finally {
+    releaseTool();
+    await handle.close();
+    mockLlm.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("UI launches tasks directly from built-in templates and saves independent per-task configs", async () => {
+  const root = await mkdtemp(join(tmpdir(), "drink-ui-tpl-"));
+  const runsDir = join(root, "runs");
+  const configsDir = join(root, "configs");
+  const envFile = join(root, ".env.local");
+  await mkdir(runsDir, { recursive: true });
+  await mkdir(configsDir, { recursive: true });
+
+  // Only model config exists — zero task files in configsDir!
+  await writeFile(
+    join(configsDir, "model.local.json"),
+    JSON.stringify({
+      profileId: "tpl-model",
+      mode: "custom",
+      provider: "mock-tpl",
+      modelId: "tpl-model",
+      api: "openai-completions",
+      baseUrl: "http://127.0.0.1:9/v1",
+      contextWindow: 32000,
+      maxTokens: 1024,
+    }),
+    "utf8",
+  );
+
+  const mockLlm = createServer((req, res) => {
+    if (req.url === "/v1/chat/completions" && req.method === "POST") {
+      res.writeHead(200, { "content-type": "text/event-stream; charset=utf-8" });
+      res.write(
+        `data: ${JSON.stringify({
+          id: "chatcmpl-tpl-1",
+          object: "chat.completion.chunk",
+          created: Math.floor(Date.now() / 1000),
+          model: "tpl-model",
+          choices: [{ index: 0, delta: { role: "assistant", content: "OK" }, finish_reason: null }],
+        })}\n\n`,
+      );
+      res.write(
+        `data: ${JSON.stringify({
+          id: "chatcmpl-tpl-1",
+          object: "chat.completion.chunk",
+          created: Math.floor(Date.now() / 1000),
+          model: "tpl-model",
+          choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
+          usage: { prompt_tokens: 5, completion_tokens: 1, total_tokens: 6 },
+        })}\n\n`,
+      );
+      res.end("data: [DONE]\n\n");
+      return;
+    }
+    res.writeHead(404);
+    res.end("not found");
+  });
+  await new Promise<void>((resolve) => mockLlm.listen(0, "127.0.0.1", resolve));
+  const mockPort = (mockLlm.address() as AddressInfo).port;
+  await writeFile(
+    join(configsDir, "model.local.json"),
+    JSON.stringify({
+      profileId: "tpl-model",
+      mode: "custom",
+      provider: "mock-tpl",
+      modelId: "tpl-model",
+      api: "openai-completions",
+      baseUrl: `http://127.0.0.1:${mockPort}/v1`,
+      contextWindow: 32000,
+      maxTokens: 1024,
+    }),
+    "utf8",
+  );
+
+  const handle = await startUiServer({
+    host: "127.0.0.1",
+    port: 0,
+    runsDir,
+    configsDir,
+    envFile,
+    createSandbox: async (_runId, hostWorkspaceDir) => ({
+      containerId: "fake-tpl-container",
+      hostWorkspaceDir,
+      containerWorkspaceDir: "/workspace",
+      config: { image: "fake" },
+      execBash: async (command) => ({
+        command,
+        stdout: "",
+        stderr: "",
+        combinedOutput: "",
+        exitCode: 0,
+        timedOut: false,
+        durationMs: 1,
+      }),
+      dispose: async () => {},
+    }),
+  });
+
+  try {
+    // Reject unknown templateId with 400
+    const badTpl = await fetch(handle.url + "/api/runs/start", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        arch: "baseline",
+        templateId: "builtin:nope",
+        modelFile: "model.local.json",
+      }),
+    });
+    assert.equal(badTpl.status, 400);
+
+    // Reject saveTaskAs targeting readonly template with 403 before starting any run
+    const badSave = await fetch(handle.url + "/api/runs/start", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        arch: "baseline",
+        templateId: "builtin:quick",
+        modelFile: "model.local.json",
+        saveTaskAs: "task.example.json",
+      }),
+    });
+    assert.equal(badSave.status, 403);
+
+    // Launch directly from builtin:quick and persist independent web-target-a.local.json
+    const startRes = await fetch(handle.url + "/api/runs/start", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        arch: "baseline",
+        templateId: "builtin:quick",
+        modelFile: "model.local.json",
+        runId: "tpl-run-a",
+        taskOverrides: {
+          taskId: "web-target-a",
+          endpoints: ["http://127.0.0.1:9001"],
+          objective: "Verify target A",
+          commandTimeoutSec: 45,
+        },
+        saveTaskAs: "web-target-a.local.json",
+      }),
+    });
+    assert.equal(startRes.status, 202);
+    const startJson = (await startRes.json()) as { runId: string; savedTaskFile?: string };
+    assert.equal(startJson.savedTaskFile, "web-target-a.local.json");
+
+    const savedPath = join(configsDir, "web-target-a.local.json");
+    assert.equal(existsSync(savedPath), true);
+    const saved = JSON.parse(await readFile(savedPath, "utf8")) as {
+      taskId: string;
+      target: { name: string; endpoints: string[] };
+      sandbox: { commandTimeoutSec: number };
+      budget: { maxWallTimeSec: number; stepBashBudget: number };
+    };
+    assert.equal(saved.taskId, "web-target-a");
+    assert.equal(saved.target.name, "web-target-a");
+    assert.deepEqual(saved.target.endpoints, ["http://127.0.0.1:9001"]);
+    assert.equal(saved.sandbox.commandTimeoutSec, 45);
+    assert.equal(saved.budget.maxWallTimeSec, 300);
+    assert.equal(saved.budget.stepBashBudget, 8);
+
+    // Wait briefly for the baseline run to complete cleanly before teardown
+    for (let i = 0; i < 60; i += 1) {
+      const r = await fetch(handle.url + "/api/runs/tpl-run-a");
+      if (r.status === 200) {
+        const j = (await r.json()) as { status: string };
+        if (j.status === "completed") break;
+      }
+      await new Promise((res) => setTimeout(res, 25));
+    }
+  } finally {
+    await handle.close();
+    mockLlm.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+

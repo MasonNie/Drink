@@ -1,3 +1,4 @@
+import type { PauseGate } from "../core/pause.js";
 import type { BudgetConfig, ResolvedModelConfig } from "../types/config.js";
 import type { GraphState } from "../types/graph.js";
 import type {
@@ -28,6 +29,7 @@ export interface RunDecideOptions {
   budget: BudgetTracker;
   trace: TraceCollector;
   signal?: AbortSignal;
+  pauseGate?: PauseGate;
 }
 
 /**
@@ -76,6 +78,7 @@ export async function runDecide(opts: RunDecideOptions): Promise<DecideOutcome> 
       budget: opts.budget,
       trace: opts.trace,
       signal: opts.signal,
+      ...(opts.pauseGate ? { pauseGate: opts.pauseGate } : {}),
     });
 
     totalTurns += loopRes.turnsUsed;

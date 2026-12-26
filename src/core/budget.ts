@@ -1,6 +1,7 @@
 import type { Usage } from "@earendil-works/pi-ai";
 import type { BudgetConfig } from "../types/config.js";
 import type { BudgetSnapshot, BudgetTracker } from "../types/runtime.js";
+import type { PauseGate } from "./pause.js";
 
 /**
  * Shared runtime budget tracker for V1 outer loop, Decide, Execute, and bare pi baseline.
@@ -10,13 +11,22 @@ import type { BudgetSnapshot, BudgetTracker } from "../types/runtime.js";
 export class DefaultBudgetTracker implements BudgetTracker {
   private readonly config: BudgetConfig;
   private readonly startedAtMs: number;
+  private readonly pauseGate?: PauseGate;
   private outerRounds = 0;
   private totalBashCalls = 0;
   private totalTokens = 0;
 
-  constructor(config: BudgetConfig, startedAtMs = Date.now()) {
+  constructor(config: BudgetConfig, startedAtMs = Date.now(), pauseGate?: PauseGate) {
     this.config = config;
     this.startedAtMs = startedAtMs;
+    if (pauseGate) {
+      this.pauseGate = pauseGate;
+    }
+  }
+
+  private activeElapsedMs(nowMs = Date.now()): number {
+    const pausedMs = this.pauseGate?.getPausedDurationMs(nowMs) ?? 0;
+    return Math.max(0, nowMs - this.startedAtMs - pausedMs);
   }
 
   recordUsage(usage: Usage): void {
@@ -52,7 +62,7 @@ export class DefaultBudgetTracker implements BudgetTracker {
       return true;
     }
     if (this.config.maxWallTimeSec && this.config.maxWallTimeSec > 0) {
-      if ((Date.now() - this.startedAtMs) / 1000 >= this.config.maxWallTimeSec) {
+      if (this.activeElapsedMs() / 1000 >= this.config.maxWallTimeSec) {
         return true;
       }
     }
@@ -76,7 +86,7 @@ export class DefaultBudgetTracker implements BudgetTracker {
   }
 
   snapshot(): BudgetSnapshot {
-    const elapsedMs = Date.now() - this.startedAtMs;
+    const elapsedMs = this.activeElapsedMs();
     let exceededReason: string | undefined;
 
     if (this.isBashBudgetExceeded()) {

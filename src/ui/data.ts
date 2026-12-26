@@ -7,6 +7,8 @@ import {
   maskSecret,
   type SecretStatusEntry,
 } from "../config/env-store.js";
+import { DEFAULT_TRUNCATION_CONFIG } from "../config/loader.js";
+import type { RunPauseController } from "../core/pause.js";
 import { reduceGraph } from "../graph/store.js";
 import { computeRunMetrics } from "../inspect/metrics.js";
 import type {
@@ -25,6 +27,7 @@ const SAFE_ID_RE = /^[a-zA-Z0-9._-]+$/;
 
 export type UiRunStatus =
   | "running"
+  | "paused"
   | "achieved"
   | "exhausted"
   | "blocked"
@@ -39,6 +42,7 @@ export interface ActiveRunInfo {
   arch: RunArchitecture;
   startedAtMs: number;
   controller: AbortController;
+  pauseController?: RunPauseController;
   taskId: string;
   modelProfileId: string;
   provider: string;
@@ -53,6 +57,8 @@ export interface UiRunSummary {
   stopReason?: StopReasonKind;
   outcome?: DeciderOutcome;
   isRunning: boolean;
+  isPaused: boolean;
+  pauseWaiting: boolean;
   isManagedByUi: boolean;
   taskId: string;
   modelLabel: string;
@@ -70,6 +76,9 @@ export interface UiRunSummary {
 
 export interface UiLiveProgress {
   isRunning: boolean;
+  isPaused: boolean;
+  pauseWaiting: boolean;
+  pausedSec: number;
   isManagedByUi: boolean;
   currentPhase: string;
   currentRound: number;
@@ -142,9 +151,112 @@ export interface UiConfigModelEntry {
   raw: ModelProfile;
 }
 
+export interface UiTaskTemplate {
+  id: string;
+  name: string;
+  description: string;
+  builtin: boolean;
+  sourceFile?: string;
+  task: TaskConfig;
+}
+
+export const BUILTIN_TASK_TEMPLATES: readonly UiTaskTemplate[] = [
+  {
+    id: "builtin:standard",
+    name: "标准模板（15分钟 · 15 Bash/步）",
+    description: "默认 Kali-slim 沙箱，适合常规单目标评估",
+    builtin: true,
+    task: {
+      taskId: "standard-task",
+      objective: "Verify the target service behavior and collect concrete evidence.",
+      target: {
+        name: "target-service",
+        endpoints: ["http://host.docker.internal:8080"],
+      },
+      sandbox: {
+        containerMode: "ephemeral",
+        image: "drink-kali-slim:latest",
+        network: "bridge",
+        addHostGateway: true,
+        commandTimeoutSec: 90,
+        memoryMb: 2048,
+        cpus: 2,
+        pidsLimit: 256,
+        keepContainer: false,
+        truncation: { ...DEFAULT_TRUNCATION_CONFIG },
+      },
+      budget: {
+        maxWallTimeSec: 900,
+        stepBashBudget: 15,
+      },
+    },
+  },
+  {
+    id: "builtin:deep",
+    name: "长任务模板（30分钟 · 20 Bash/步）",
+    description: "放宽墙钟与单步预算，适合复杂多阶段目标",
+    builtin: true,
+    task: {
+      taskId: "deep-task",
+      objective: "Perform a thorough multi-step evaluation of the target service.",
+      target: {
+        name: "target-service",
+        endpoints: ["http://host.docker.internal:8080"],
+      },
+      sandbox: {
+        containerMode: "ephemeral",
+        image: "drink-kali-slim:latest",
+        network: "bridge",
+        addHostGateway: true,
+        commandTimeoutSec: 120,
+        memoryMb: 2048,
+        cpus: 2,
+        pidsLimit: 256,
+        keepContainer: false,
+        truncation: { ...DEFAULT_TRUNCATION_CONFIG },
+      },
+      budget: {
+        maxWallTimeSec: 1800,
+        stepBashBudget: 20,
+      },
+    },
+  },
+  {
+    id: "builtin:quick",
+    name: "快速验证模板（5分钟 · 8 Bash/步）",
+    description: "短时快速连通性与基础验证",
+    builtin: true,
+    task: {
+      taskId: "quick-task",
+      objective: "Run a quick connectivity and baseline check on the target endpoint.",
+      target: {
+        name: "target-service",
+        endpoints: ["http://host.docker.internal:8080"],
+      },
+      sandbox: {
+        containerMode: "ephemeral",
+        image: "drink-kali-slim:latest",
+        network: "bridge",
+        addHostGateway: true,
+        commandTimeoutSec: 60,
+        memoryMb: 1024,
+        cpus: 2,
+        pidsLimit: 256,
+        keepContainer: false,
+        truncation: { ...DEFAULT_TRUNCATION_CONFIG },
+      },
+      budget: {
+        maxWallTimeSec: 300,
+        stepBashBudget: 8,
+      },
+    },
+  },
+];
+
 export interface UiConfigsResponse {
   configsDir: string;
   envFile: string;
+  templates: UiTaskTemplate[];
   tasks: UiConfigTaskEntry[];
   models: UiConfigModelEntry[];
   secrets: SecretStatusEntry[];
@@ -219,10 +331,11 @@ async function readJsonFileSafe<T>(filePath: string): Promise<T | null> {
 
 function deriveStatus(
   isRunning: boolean,
+  isPaused: boolean,
   stopReason?: StopReasonKind,
   outcome?: DeciderOutcome,
 ): UiRunStatus {
-  if (isRunning) return "running";
+  if (isRunning) return isPaused ? "paused" : "running";
   if (stopReason === "decider_stop") {
     if (outcome === "achieved" || outcome === "exhausted" || outcome === "blocked") {
       return outcome;
@@ -477,20 +590,26 @@ export async function listRuns(
       latestMtimeMs > 0 &&
       nowMs - latestMtimeMs <= ACTIVE_CLI_STALE_MS;
     const isRunning = isManagedByUi || cliLooksRunning;
+    const isPaused = isRunning && Boolean(activeInfo?.pauseController?.isPaused());
+    const pauseWaiting = isPaused && Boolean(activeInfo?.pauseController?.isWaiting());
+    const pausedMs = activeInfo?.pauseController?.getPausedDurationMs(nowMs) ?? 0;
 
     const arch: RunArchitecture | "unknown" =
       runStart?.arch ?? snapshot?.arch ?? activeInfo?.arch ?? (hasGraph ? "v1" : "unknown");
     const stopReason = runEnd?.stopReason ?? stopEv?.reason;
     const outcome = runEnd?.outcome ?? stopEv?.outcome;
-    const status = deriveStatus(isRunning, stopReason, outcome);
+    const status = deriveStatus(isRunning, isPaused, stopReason, outcome);
     const { startedAtMs, updatedAtMs } = getRunTimestamps(traceEvents, latestMtimeMs, activeInfo);
-    const wallTimeMsOverride = isRunning ? Math.max(0, nowMs - startedAtMs) : undefined;
+    const wallTimeMsOverride = isRunning ? Math.max(0, nowMs - startedAtMs - pausedMs) : undefined;
     const metrics = computeRunMetrics(
       traceEvents,
       graphEvents.length > 0 ? graphEvents : undefined,
       wallTimeMsOverride,
     );
     const phaseInfo = computeLivePhase(isRunning, arch, traceEvents, graphState, status);
+    const livePhase = isPaused
+      ? `${pauseWaiting ? "已暂停 · " : "暂停中 · "}${phaseInfo.livePhase}`
+      : phaseInfo.livePhase;
 
     const taskId = runStart?.taskId ?? snapshot?.task.taskId ?? activeInfo?.taskId ?? runId;
     const modelLabel = runStart
@@ -510,10 +629,12 @@ export async function listRuns(
       ...(stopReason !== undefined ? { stopReason } : {}),
       ...(outcome !== undefined ? { outcome } : {}),
       isRunning,
+      isPaused,
+      pauseWaiting,
       isManagedByUi,
       taskId,
       modelLabel,
-      livePhase: phaseInfo.livePhase,
+      livePhase,
       startedAtMs,
       updatedAtMs,
       elapsedSec: Math.round(metrics.wallTimeMs / 1000),
@@ -590,21 +711,28 @@ export async function loadRunDetail(
     stopEv === null &&
     latestMtimeMs > 0 &&
     Date.now() - latestMtimeMs <= ACTIVE_CLI_STALE_MS;
+  const nowMs = Date.now();
   const isRunning = isManagedByUi || cliLooksRunning;
+  const isPaused = isRunning && Boolean(activeInfo?.pauseController?.isPaused());
+  const pauseWaiting = isPaused && Boolean(activeInfo?.pauseController?.isWaiting());
+  const pausedMs = activeInfo?.pauseController?.getPausedDurationMs(nowMs) ?? 0;
 
   const arch: RunArchitecture | "unknown" =
     runStart?.arch ?? snapshot?.arch ?? summary?.arch ?? activeInfo?.arch ?? (hasGraph ? "v1" : "unknown");
   const stopReason = runEnd?.stopReason ?? stopEv?.reason ?? summary?.stopReason;
   const outcome = runEnd?.outcome ?? stopEv?.outcome ?? summary?.outcome;
-  const status = deriveStatus(isRunning, stopReason, outcome);
+  const status = deriveStatus(isRunning, isPaused, stopReason, outcome);
   const { startedAtMs, lastEventTs } = getRunTimestamps(traceEvents, latestMtimeMs, activeInfo);
-  const wallTimeMsOverride = isRunning ? Math.max(0, Date.now() - startedAtMs) : undefined;
+  const wallTimeMsOverride = isRunning ? Math.max(0, nowMs - startedAtMs - pausedMs) : undefined;
   const metrics = computeRunMetrics(
     traceEvents,
     graphEvents.length > 0 ? graphEvents : undefined,
     wallTimeMsOverride,
   );
   const phaseInfo = computeLivePhase(isRunning, arch, traceEvents, graphState, status);
+  const currentPhase = isPaused
+    ? `${pauseWaiting ? "已暂停 · " : "暂停中 · "}${phaseInfo.currentPhase}`
+    : phaseInfo.currentPhase;
 
   const stepBashBudget =
     runStart?.budget.stepBashBudget ?? snapshot?.task.budget.stepBashBudget ?? null;
@@ -625,8 +753,11 @@ export async function loadRunDetail(
     metrics,
     liveProgress: {
       isRunning,
+      isPaused,
+      pauseWaiting,
+      pausedSec: Math.round(pausedMs / 1000),
       isManagedByUi,
-      currentPhase: phaseInfo.currentPhase,
+      currentPhase,
       currentRound: phaseInfo.currentRound,
       currentStepId: phaseInfo.currentStepId,
       currentTurn: phaseInfo.currentTurn,
@@ -784,8 +915,22 @@ export async function listConfigs(
     }
   }
 
+  const templates: UiTaskTemplate[] = [
+    ...BUILTIN_TASK_TEMPLATES,
+    ...tasks
+      .filter((t) => t.readonly)
+      .map((t) => ({
+        id: `file:${t.file}`,
+        name: `${t.file}（示例模板）`,
+        description: t.objective.slice(0, 80),
+        builtin: false,
+        sourceFile: t.file,
+        task: t.raw,
+      })),
+  ];
+
   const secrets = await listSecretStatuses(absEnvFile, referencedEnvVars);
-  return { configsDir: absConfigsDir, envFile: absEnvFile, tasks, models, secrets };
+  return { configsDir: absConfigsDir, envFile: absEnvFile, templates, tasks, models, secrets };
 }
 
 export function getBuiltinModelCatalog(): BuiltinModelCatalog {

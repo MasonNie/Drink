@@ -231,6 +231,7 @@ export function renderUiHtml(): string {
     box-shadow: 0 0 0 0 rgba(76, 154, 255, 0.7);
     animation: pulse 1.6s infinite;
   }
+  .status-dot.paused { background: var(--amber); }
   .status-dot.achieved { background: var(--green); }
   .status-dot.exhausted, .status-dot.blocked, .status-dot.budget_exceeded { background: var(--amber); }
   .status-dot.error, .status-dot.aborted { background: var(--red); }
@@ -260,6 +261,7 @@ export function renderUiHtml(): string {
   .badge.v1 { color: #d2a8ff; background: var(--purple-soft); border-color: rgba(163, 113, 247, 0.35); }
   .badge.baseline { color: #8b949e; background: rgba(139, 148, 158, 0.12); border-color: rgba(139, 148, 158, 0.35); }
   .badge.running { color: #79b8ff; background: var(--accent-soft); border-color: rgba(76, 154, 255, 0.4); }
+  .badge.paused { color: #e3b341; background: var(--amber-soft); border-color: rgba(210, 153, 34, 0.45); }
   .badge.achieved, .badge.completed, .badge.ok { color: #56d364; background: var(--green-soft); border-color: rgba(63, 185, 80, 0.4); }
   .badge.exhausted, .badge.blocked, .badge.budget_exceeded, .badge.warn { color: #e3b341; background: var(--amber-soft); border-color: rgba(210, 153, 34, 0.4); }
   .badge.error, .badge.aborted, .badge.err { color: #ff7b72; background: var(--red-soft); border-color: rgba(248, 81, 73, 0.4); }
@@ -1195,7 +1197,7 @@ export function renderUiHtml(): string {
 <div class="modal-backdrop" id="launchModal">
   <div class="modal">
     <div class="modal-head">
-      <h2>启动新运行</h2>
+      <h2>新建任务并运行</h2>
       <button class="btn" type="button" id="btnCloseLaunch">关闭</button>
     </div>
     <form id="launchForm">
@@ -1203,13 +1205,21 @@ export function renderUiHtml(): string {
         <div class="form-err" id="launchErr"></div>
         <div class="form-grid">
           <div class="field">
-            <label for="cfgTask">任务配置（configs/*.json）</label>
-            <select id="cfgTask" required></select>
+            <label for="cfgTemplate">配置模板（沙箱与预算预设）</label>
+            <select id="cfgTemplate" required></select>
+            <div class="stream-note" id="templateHint"></div>
           </div>
           <div class="field">
-            <label for="cfgModel">模型配置（configs/*.json）</label>
+            <label for="cfgModel" style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
+              <span>模型配置</span>
+              <button type="button" class="btn-link" id="btnJumpModelCfg">去配置模型 →</button>
+            </label>
             <select id="cfgModel" required></select>
             <div class="stream-note" id="modelKeyHint"></div>
+          </div>
+          <div class="field">
+            <label for="cfgTaskId">任务名称 / ID（taskId）</label>
+            <input id="cfgTaskId" type="text" required placeholder="例如：target-a-01" />
           </div>
           <div class="field">
             <label for="cfgArch">架构模式</label>
@@ -1218,17 +1228,13 @@ export function renderUiHtml(): string {
               <option value="baseline">Baseline（裸 pi 单循环）</option>
             </select>
           </div>
-          <div class="field">
-            <label for="cfgRunId">Run ID（可选，留空自动生成）</label>
-            <input id="cfgRunId" type="text" placeholder="例如：demo-v1-01" />
-          </div>
           <div class="field full">
             <label for="cfgEndpoints">目标端点（逗号或换行分隔）</label>
-            <textarea id="cfgEndpoints" placeholder="http://host.docker.internal:8080"></textarea>
+            <textarea id="cfgEndpoints" required placeholder="http://host.docker.internal:8080"></textarea>
           </div>
           <div class="field full">
             <label for="cfgObjective">任务目标（Objective）</label>
-            <textarea id="cfgObjective"></textarea>
+            <textarea id="cfgObjective" required></textarea>
           </div>
           <div class="field full">
             <label for="cfgNotes">补充说明（Notes，可选）</label>
@@ -1241,6 +1247,24 @@ export function renderUiHtml(): string {
           <div class="field" id="stepBashField">
             <label for="cfgStepBash">每步 Bash 预算（V1）</label>
             <input id="cfgStepBash" type="number" min="1" step="1" />
+          </div>
+          <div class="field">
+            <label for="cfgSandboxImage">沙箱镜像（sandbox.image）</label>
+            <input id="cfgSandboxImage" type="text" placeholder="drink-kali-slim:latest" />
+          </div>
+          <div class="field">
+            <label for="cfgCmdTimeout">单命令超时（秒）</label>
+            <input id="cfgCmdTimeout" type="number" min="1" step="1" />
+          </div>
+          <div class="field full">
+            <label for="cfgRunId">Run ID（可选，留空自动按任务 ID 生成）</label>
+            <input id="cfgRunId" type="text" placeholder="留空自动生成唯一 Run ID" />
+          </div>
+          <div class="field full">
+            <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:8px 10px;border:1px solid var(--border);border-radius:7px;background:var(--bg);">
+              <label class="checkbox-line"><input type="checkbox" id="cfgSaveTask" checked /> 保存为独立任务配置（configs/）</label>
+              <input id="cfgSaveTaskFile" type="text" style="flex:1;min-width:190px;font-family:var(--mono);font-size:12px;background:var(--bg-elev);border:1px solid var(--border-strong);border-radius:6px;padding:4px 8px;" placeholder="task-xxx.local.json" />
+            </div>
           </div>
           <div class="field full">
             <div style="display:flex;gap:18px;flex-wrap:wrap;">
@@ -1287,16 +1311,21 @@ export function renderUiHtml(): string {
     selectedNodeId: null,
     streamFilter: 'all',
     autoScroll: true,
-    configs: { configsDir: '', envFile: '', tasks: [], models: [], secrets: [] },
+    configs: { configsDir: '', envFile: '', templates: [], tasks: [], models: [], secrets: [] },
     builtinCatalog: { providers: [] },
     mainView: 'runs',
     cfgTab: 'models',
     taskEditorMode: 'form',
     selectedModelFile: null,
     selectedTaskFile: null,
+    newDraftTaskId: '',
+    newDraftModelId: '',
+    taskTplDraft: null,
+    draftFileManual: false,
     cfgMsg: null,
     cfgTestResult: null,
     cfgTesting: false,
+    cfgTestAbort: null,
     lastRunsSig: '',
     lastDetailSig: '',
     detailTimer: null,
@@ -1336,6 +1365,7 @@ export function renderUiHtml(): string {
 
   function statusBadgeClass(status) {
     if (status === 'running') return 'running';
+    if (status === 'paused') return 'paused';
     if (status === 'achieved' || status === 'completed') return 'achieved';
     if (status === 'exhausted' || status === 'blocked' || status === 'budget_exceeded') return 'exhausted';
     if (status === 'error' || status === 'aborted') return 'error';
@@ -1345,6 +1375,7 @@ export function renderUiHtml(): string {
   function statusText(status) {
     var map = {
       running: '运行中',
+      paused: '已暂停',
       achieved: '已达成',
       exhausted: '已穷尽',
       blocked: '受阻',
@@ -1370,7 +1401,7 @@ export function renderUiHtml(): string {
 
   function computeRunsSig(runs) {
     return runs.map(function (r) {
-      return [r.runId, r.status, r.livePhase, r.elapsedSec, r.factsCount, r.bashCalls, r.totalTokens, r.isManagedByUi ? '1' : '0'].join(':');
+      return [r.runId, r.status, r.livePhase, r.elapsedSec, r.factsCount, r.bashCalls, r.totalTokens, r.isManagedByUi ? '1' : '0', r.isPaused ? '1' : '0'].join(':');
     }).join('|');
   }
 
@@ -1381,6 +1412,7 @@ export function renderUiHtml(): string {
     var tLen = d.traceEvents ? d.traceEvents.length : 0;
     return [
       d.runId, d.status, lp.currentPhase, lp.elapsedSec, lp.currentStepBashCalls,
+      lp.isPaused ? '1' : '0', lp.pauseWaiting ? '1' : '0',
       gLen, tLen, d.metrics ? d.metrics.totalTokens : 0,
       state.activeTab, state.rightTab || '', String(state.dagZoom), state.selectedNodeId || '', state.streamFilter
     ].join('|');
@@ -1933,11 +1965,23 @@ export function renderUiHtml(): string {
       : '';
 
     if (gs.goal && id === gs.goal.goalId) {
+      var snapTask = detail.snapshot && detail.snapshot.task;
+      var snapLine = '';
+      if (snapTask) {
+        var sbImg = (snapTask.sandbox && snapTask.sandbox.image) || '';
+        var sbTo = (snapTask.sandbox && snapTask.sandbox.commandTimeoutSec) || '';
+        var bgWall = (snapTask.budget && snapTask.budget.maxWallTimeSec) || '';
+        var bgBash = (snapTask.budget && snapTask.budget.stepBashBudget) || '';
+        snapLine = '<div class="field-row" style="margin-top:4px;border-top:1px solid var(--border);padding-top:6px;"><strong>独立运行配置:</strong> ' +
+          escHtml('taskId=' + (snapTask.taskId || '') + ' · image=' + sbImg + ' · wall=' + bgWall + 's · stepBash=' + bgBash + (sbTo ? (' · cmdTimeout=' + sbTo + 's') : '')) +
+          '</div>';
+      }
       return hintHtml + '<div class="node-detail">' +
         '<div class="node-detail-head"><h3>' + escHtml(gs.goal.goalId) + ' <span class="badge running">Goal</span></h3>' + clearBtn + '</div>' +
         '<div class="field-row"><strong>objective:</strong> ' + escHtml(gs.goal.objective) + '</div>' +
         '<div class="field-row"><strong>endpoints:</strong> ' + escHtml((gs.goal.target.endpoints || []).join(', ')) + '</div>' +
         (gs.goal.target.notes ? '<div class="field-row"><strong>notes:</strong> ' + escHtml(gs.goal.target.notes) + '</div>' : '') +
+        snapLine +
         '</div>';
     }
     if (id === 'stop' && gs.stop) {
@@ -2185,7 +2229,15 @@ export function renderUiHtml(): string {
     if (lp.maxTotalBashCalls) {
       html += '<span class="badge">Bash ' + lp.totalBashCalls + '/' + lp.maxTotalBashCalls + '</span>';
     }
+    if (d.snapshot) {
+      html += '<button class="btn" id="btnCloneRun" type="button">复用配置</button>';
+    }
     if (lp.isRunning && lp.isManagedByUi) {
+      if (lp.isPaused) {
+        html += '<button class="btn btn-primary" id="btnResumeRun" type="button">继续运行</button>';
+      } else {
+        html += '<button class="btn" id="btnPauseRun" type="button">暂停</button>';
+      }
       html += '<button class="btn btn-danger" id="btnAbortRun" type="button">中止运行</button>';
     }
     if (!lp.isManagedByUi) {
@@ -2194,8 +2246,10 @@ export function renderUiHtml(): string {
     html += '</div></div>';
 
     // Compact 6-col KPI strip
+    var timeSub = lp.isPaused ? (lp.pauseWaiting ? '已暂停' : '暂停中...') : (lp.isRunning ? '进行中' : '已结束');
+    if (lp.pausedSec > 0) timeSub += ' · 停 ' + fmtSec(lp.pausedSec);
     html += '<div class="kpi-strip">';
-    html += '<div class="kpi"><div class="kpi-top"><span class="kpi-label">耗时</span><span class="kpi-val">' + fmtSec(lp.elapsedSec) + '</span></div><div class="kpi-sub">' + (lp.isRunning ? '进行中' : '已结束') + '</div></div>';
+    html += '<div class="kpi"><div class="kpi-top"><span class="kpi-label">耗时</span><span class="kpi-val">' + fmtSec(lp.elapsedSec) + '</span></div><div class="kpi-sub">' + escHtml(timeSub) + '</div></div>';
     html += '<div class="kpi"><div class="kpi-top"><span class="kpi-label">LLM Calls</span><span class="kpi-val">' + fmtNum(m.totalLlmCalls) + '</span></div><div class="kpi-sub">' + (isV1 ? ('D=' + m.decideLlmCalls + ' · E=' + m.executeLlmCalls) : ('Base=' + m.baselineLlmCalls)) + '</div></div>';
     html += '<div class="kpi"><div class="kpi-top"><span class="kpi-label">Tokens</span><span class="kpi-val">' + fmtNum(m.totalTokens) + '</span></div><div class="kpi-sub">unc=' + fmtNum(m.totalUncachedTokens) + ' · hit ' + fmtPct(cacheRate) + '</div></div>';
     html += '<div class="kpi"><div class="kpi-top"><span class="kpi-label">Bash</span><span class="kpi-val">' + fmtNum(m.totalBashCalls) + '</span></div><div class="kpi-sub">repeat ' + fmtNum(m.repeatBashCalls) + ' (' + fmtPct(m.actionRepeatRate) + ')</div></div>';
@@ -2322,6 +2376,33 @@ export function renderUiHtml(): string {
     }
 
     // Wire events
+    var cloneBtn = document.getElementById('btnCloneRun');
+    if (cloneBtn) {
+      cloneBtn.addEventListener('click', function () {
+        openLaunchModal(d.snapshot);
+      });
+    }
+
+    var pauseBtn = document.getElementById('btnPauseRun');
+    if (pauseBtn) {
+      pauseBtn.addEventListener('click', function () {
+        pauseBtn.disabled = true;
+        fetchJson('/api/runs/' + encodeURIComponent(d.runId) + '/pause', { method: 'POST' })
+          .then(function () { refreshAll(); })
+          .catch(function (err) { alert('暂停失败: ' + err.message); pauseBtn.disabled = false; });
+      });
+    }
+
+    var resumeBtn = document.getElementById('btnResumeRun');
+    if (resumeBtn) {
+      resumeBtn.addEventListener('click', function () {
+        resumeBtn.disabled = true;
+        fetchJson('/api/runs/' + encodeURIComponent(d.runId) + '/resume', { method: 'POST' })
+          .then(function () { refreshAll(); })
+          .catch(function (err) { alert('继续失败: ' + err.message); resumeBtn.disabled = false; });
+      });
+    }
+
     var abortBtn = document.getElementById('btnAbortRun');
     if (abortBtn) {
       abortBtn.addEventListener('click', function () {
@@ -2461,23 +2542,91 @@ export function renderUiHtml(): string {
       });
   }
 
-  function syncTaskFormDefaults() {
-    var sel = document.getElementById('cfgTask');
-    var file = sel.value;
-    var task = state.configs.tasks.find(function (t) { return t.file === file; });
-    if (!task) return;
-    document.getElementById('cfgEndpoints').value = ((task.target && task.target.endpoints) || []).join('\n');
-    document.getElementById('cfgObjective').value = task.objective || '';
-    document.getElementById('cfgNotes').value = (task.target && task.target.notes) || '';
-    document.getElementById('cfgMaxWall').value = (task.budget && task.budget.maxWallTimeSec) || 900;
-    document.getElementById('cfgStepBash').value = (task.budget && task.budget.stepBashBudget) || 15;
+  function pad2(n) {
+    return (n < 10 ? '0' : '') + n;
+  }
+
+  function makeStampSuffix() {
+    var d = new Date();
+    return pad2(d.getMonth() + 1) + pad2(d.getDate()) + '-' + pad2(d.getHours()) + pad2(d.getMinutes()) + pad2(d.getSeconds());
+  }
+
+  function makeDefaultTaskId() {
+    return 'task-' + makeStampSuffix();
+  }
+
+  function makeDefaultModelId() {
+    return 'model-' + makeStampSuffix();
+  }
+
+  function slugToLocalFile(id, fallbackPrefix) {
+    var cleaned = String(id || '').trim().replace(/\.local\.json$/i, '').replace(/\.json$/i, '').replace(/[^a-zA-Z0-9._-]+/g, '-').replace(/^-+|-+$/g, '');
+    if (!cleaned) cleaned = fallbackPrefix || 'task';
+    return cleaned + '.local.json';
+  }
+
+  function resolveTemplateSelection(val) {
+    if (!val) return null;
+    if (val.indexOf('local:') === 0) {
+      var file = val.slice(6);
+      var foundTask = (state.configs.tasks || []).find(function (t) { return t.file === file; });
+      if (!foundTask) return null;
+      return { kind: 'local', file: file, description: '复用已有独立配置 ' + file, task: foundTask.raw };
+    }
+    var foundTpl = (state.configs.templates || []).find(function (t) { return t.id === val; });
+    if (!foundTpl) return null;
+    return { kind: 'template', id: foundTpl.id, description: foundTpl.description || '', task: foundTpl.task };
+  }
+
+  function syncTemplateDefaults() {
+    var sel = document.getElementById('cfgTemplate');
+    var picked = resolveTemplateSelection(sel.value);
+    var hint = document.getElementById('templateHint');
+    if (!picked) {
+      if (hint) hint.textContent = '';
+      return;
+    }
+    if (hint) hint.textContent = picked.description || '';
+    var t = picked.task || {};
+    var sb = t.sandbox || {};
+    var bg = t.budget || {};
+    var tgt = t.target || {};
+    var taskIdEl = document.getElementById('cfgTaskId');
+    var saveChk = document.getElementById('cfgSaveTask');
+    var saveFileEl = document.getElementById('cfgSaveTaskFile');
+
+    document.getElementById('cfgEndpoints').value = (tgt.endpoints || []).join('\n');
+    document.getElementById('cfgObjective').value = t.objective || '';
+    document.getElementById('cfgNotes').value = tgt.notes || '';
+    document.getElementById('cfgMaxWall').value = bg.maxWallTimeSec || 900;
+    document.getElementById('cfgStepBash').value = bg.stepBashBudget || 15;
+    document.getElementById('cfgSandboxImage').value = sb.image || 'drink-kali-slim:latest';
+    document.getElementById('cfgCmdTimeout').value = sb.commandTimeoutSec || 90;
+
+    if (picked.kind === 'local') {
+      taskIdEl.value = t.taskId || makeDefaultTaskId();
+      saveChk.checked = false;
+      saveFileEl.value = picked.file;
+      saveFileEl.setAttribute('data-manual', '0');
+    } else {
+      if (!taskIdEl.value.trim()) {
+        taskIdEl.value = makeDefaultTaskId();
+      }
+      saveChk.checked = true;
+      if (saveFileEl.getAttribute('data-manual') !== '1') {
+        saveFileEl.value = slugToLocalFile(taskIdEl.value, 'task');
+      }
+    }
   }
 
   function syncModelHint() {
     var sel = document.getElementById('cfgModel');
-    var m = state.configs.models.find(function (x) { return x.file === sel.value; });
+    var m = (state.configs.models || []).find(function (x) { return x.file === sel.value; });
     var hint = document.getElementById('modelKeyHint');
-    if (!m) { hint.textContent = ''; return; }
+    if (!m) {
+      hint.innerHTML = '<span style="color:#e3b341;">暂无可用模型配置，请先点击右侧“去配置模型”</span>';
+      return;
+    }
     if (!m.apiKeyEnv) {
       hint.innerHTML = '<span style="color:#56d364;">免密钥自定义端点</span> (' + escHtml(m.provider + '/' + m.modelId) + ')';
     } else if (m.apiKeySet) {
@@ -2487,21 +2636,92 @@ export function renderUiHtml(): string {
     }
   }
 
-  function openLaunchModal() {
+  function buildTemplateOptionsHtml(data) {
+    var tpls = data.templates || [];
+    var builtins = tpls.filter(function (t) { return t.builtin; });
+    var examples = tpls.filter(function (t) { return !t.builtin; });
+    var locals = (data.tasks || []).filter(function (t) { return !t.readonly; });
+    var html = '';
+    if (builtins.length > 0) {
+      html += '<optgroup label="内置模板">';
+      for (var i = 0; i < builtins.length; i++) {
+        html += '<option value="' + escHtml(builtins[i].id) + '">' + escHtml(builtins[i].name) + '</option>';
+      }
+      html += '</optgroup>';
+    }
+    if (examples.length > 0) {
+      html += '<optgroup label="仓库示例模板">';
+      for (var j = 0; j < examples.length; j++) {
+        html += '<option value="' + escHtml(examples[j].id) + '">' + escHtml(examples[j].name) + '</option>';
+      }
+      html += '</optgroup>';
+    }
+    if (locals.length > 0) {
+      html += '<optgroup label="复用已有独立任务配置">';
+      for (var k = 0; k < locals.length; k++) {
+        html += '<option value="local:' + escHtml(locals[k].file) + '">' + escHtml(locals[k].file + ' (' + locals[k].taskId + ')') + '</option>';
+      }
+      html += '</optgroup>';
+    }
+    return html;
+  }
+
+  function openLaunchModal(prefillSnapshot) {
+    var isReuse = prefillSnapshot && typeof prefillSnapshot === 'object' && prefillSnapshot.task;
     var errEl = document.getElementById('launchErr');
     errEl.classList.remove('show');
     errEl.textContent = '';
     fetchJson('/api/configs').then(function (data) {
       state.configs = data;
-      var taskSel = document.getElementById('cfgTask');
+      var tplSel = document.getElementById('cfgTemplate');
       var modelSel = document.getElementById('cfgModel');
-      taskSel.innerHTML = data.tasks.map(function (t) {
-        return '<option value="' + escHtml(t.file) + '">' + escHtml(t.file + ' (' + t.taskId + ')') + '</option>';
-      }).join('');
-      modelSel.innerHTML = data.models.map(function (m) {
+      tplSel.innerHTML = buildTemplateOptionsHtml(data);
+      modelSel.innerHTML = (data.models || []).map(function (m) {
         return '<option value="' + escHtml(m.file) + '">' + escHtml(m.file + ' (' + m.modelId + ')') + '</option>';
       }).join('');
-      syncTaskFormDefaults();
+
+      var saveFileEl = document.getElementById('cfgSaveTaskFile');
+      var saveChk = document.getElementById('cfgSaveTask');
+      var taskIdEl = document.getElementById('cfgTaskId');
+      saveFileEl.setAttribute('data-manual', '0');
+      document.getElementById('cfgRunId').value = '';
+
+      if (isReuse) {
+        var st = prefillSnapshot.task;
+        var sb = st.sandbox || {};
+        var bg = st.budget || {};
+        var tgt = st.target || {};
+        var nextId = st.taskId ? (st.taskId + '-2') : makeDefaultTaskId();
+        taskIdEl.value = nextId;
+        document.getElementById('cfgArch').value = prefillSnapshot.arch === 'baseline' ? 'baseline' : 'v1';
+        document.getElementById('stepBashField').style.display = document.getElementById('cfgArch').value === 'v1' ? '' : 'none';
+        document.getElementById('cfgEndpoints').value = (tgt.endpoints || []).join('\n');
+        document.getElementById('cfgObjective').value = st.objective || '';
+        document.getElementById('cfgNotes').value = tgt.notes || '';
+        document.getElementById('cfgMaxWall').value = bg.maxWallTimeSec || 900;
+        document.getElementById('cfgStepBash').value = bg.stepBashBudget || 15;
+        document.getElementById('cfgSandboxImage').value = sb.image || 'drink-kali-slim:latest';
+        document.getElementById('cfgCmdTimeout').value = sb.commandTimeoutSec || 90;
+        saveChk.checked = true;
+        saveFileEl.value = slugToLocalFile(nextId, 'task');
+        document.getElementById('templateHint').textContent = '已从历史运行复用配置，请确认新的任务 ID 与目标端点。';
+        if (prefillSnapshot.modelProfile && prefillSnapshot.modelProfile.profileId) {
+          var matchedModel = (data.models || []).find(function (m) {
+            return m.profileId === prefillSnapshot.modelProfile.profileId;
+          });
+          if (matchedModel) modelSel.value = matchedModel.file;
+        }
+      } else {
+        if (data.templates && data.templates.length > 0) {
+          tplSel.value = data.templates[0].id;
+        }
+        var freshId = makeDefaultTaskId();
+        taskIdEl.value = freshId;
+        saveChk.checked = true;
+        saveFileEl.value = slugToLocalFile(freshId, 'task');
+        document.getElementById('stepBashField').style.display = document.getElementById('cfgArch').value === 'v1' ? '' : 'none';
+        syncTemplateDefaults();
+      }
       syncModelHint();
       document.getElementById('launchModal').classList.add('open');
     }).catch(function (err) {
@@ -2589,8 +2809,9 @@ export function renderUiHtml(): string {
     var entry = models.find(function (m) { return m.file === state.selectedModelFile; }) || null;
     var isNew = state.selectedModelFile === '__new__';
     var readonly = entry ? entry.readonly : false;
+    var draftModelId = state.newDraftModelId || makeDefaultModelId();
     var raw = entry ? entry.raw : {
-      profileId: 'my-custom-model',
+      profileId: draftModelId,
       mode: 'custom',
       provider: 'my-gateway',
       modelId: '',
@@ -2603,7 +2824,7 @@ export function renderUiHtml(): string {
       reasoning: false,
       temperature: 0.2
     };
-    var fileValue = isNew ? 'my-model.local.json' : (entry ? (readonly ? suggestLocalFilename(entry.file) : entry.file) : 'my-model.local.json');
+    var fileValue = isNew ? slugToLocalFile(draftModelId, 'model') : (entry ? (readonly ? suggestLocalFilename(entry.file) : entry.file) : slugToLocalFile(draftModelId, 'model'));
     var mode = raw.mode || 'custom';
     var keyBadge = '';
     if (!raw.apiKeyEnv) {
@@ -2641,10 +2862,11 @@ export function renderUiHtml(): string {
     }
     if (state.cfgTestResult) {
       var tr = state.cfgTestResult;
+      var tInfo = tr.timeoutMs ? (' · timeout=' + tr.timeoutMs + 'ms') : '';
       if (tr.ok) {
-        html += '<div class="status-banner ok">连通性测试成功 (' + tr.latencyMs + 'ms) · 模型: ' + escHtml(tr.responseModel || raw.modelId) + ' · 回复: ' + escHtml(tr.preview || '') + '</div>';
+        html += '<div class="status-banner ok">连通性测试成功 (' + tr.latencyMs + 'ms' + tInfo + ') · 模型: ' + escHtml(tr.responseModel || raw.modelId) + ' · 回复: ' + escHtml(tr.preview || '') + '</div>';
       } else {
-        html += '<div class="status-banner err">连通性测试失败 (' + (tr.latencyMs || 0) + 'ms): ' + escHtml(tr.error || '未知错误') + '</div>';
+        html += '<div class="status-banner err">连通性测试失败 (' + (tr.latencyMs || 0) + 'ms' + tInfo + '): ' + escHtml(tr.error || '未知错误') + '</div>';
       }
     }
 
@@ -2675,7 +2897,7 @@ export function renderUiHtml(): string {
     }
     html += '</select></div>';
     html += '<div class="field"><label for="mTemp">temperature（可选）</label><input id="mTemp" type="number" step="0.05" min="0" max="2" value="' + escHtml(raw.temperature != null ? raw.temperature : '') + '" placeholder="例如 0.2" /></div>';
-    html += '<div class="field"><label for="mTimeout">timeoutMs（可选）</label><input id="mTimeout" type="number" min="1000" step="1000" value="' + escHtml(raw.timeoutMs != null ? raw.timeoutMs : '') + '" placeholder="例如 120000" /></div>';
+    html += '<div class="field"><label for="mTimeout">请求超时 timeoutMs（毫秒，作用于运行与连通性测试，留空默认 120000）</label><input id="mTimeout" type="number" min="1000" step="1000" value="' + escHtml(raw.timeoutMs != null ? raw.timeoutMs : '') + '" placeholder="120000（后端排队慢时可设 300000）" /></div>';
     html += '<div class="field" style="justify-content:center;padding-top:16px;"><label class="checkbox-line"><input id="mReasoning" type="checkbox"' + (raw.reasoning ? ' checked' : '') + ' /> 启用 reasoning（custom）</label></div>';
     html += '</div>';
 
@@ -2695,6 +2917,9 @@ export function renderUiHtml(): string {
     html += '<div class="cfg-actions">';
     html += '<div class="cfg-actions-group">';
     html += '<button class="btn" type="button" id="btnTestModel"' + (state.cfgTesting ? ' disabled' : '') + '>' + (state.cfgTesting ? '测试中...' : '测试连通性') + '</button>';
+    if (state.cfgTesting) {
+      html += '<button class="btn btn-danger" type="button" id="btnCancelTestModel">取消测试</button>';
+    }
     if (entry && !readonly) {
       html += '<button class="btn btn-danger" type="button" id="btnDeleteModel">删除</button>';
     }
@@ -2750,13 +2975,16 @@ export function renderUiHtml(): string {
 
   function renderTasksTab() {
     var tasks = state.configs.tasks || [];
+    var localTasks = tasks.filter(function (t) { return !t.readonly; });
+    var exampleTasks = tasks.filter(function (t) { return t.readonly; });
     var entry = tasks.find(function (t) { return t.file === state.selectedTaskFile; }) || null;
     var isNew = state.selectedTaskFile === '__new__';
     var readonly = entry ? entry.readonly : false;
-    var raw = entry ? entry.raw : {
-      taskId: 'new-task-001',
+    var draftId = state.newDraftTaskId || makeDefaultTaskId();
+    var baseTpl = (state.taskTplDraft && state.taskTplDraft.task) || (state.configs.templates && state.configs.templates[0] && state.configs.templates[0].task) || {
+      taskId: draftId,
       objective: 'Verify target endpoint behavior.',
-      target: { name: 'target-service', endpoints: ['http://host.docker.internal:8080'], notes: '' },
+      target: { name: draftId, endpoints: ['http://host.docker.internal:8080'], notes: '' },
       sandbox: {
         containerMode: 'ephemeral',
         image: 'drink-kali-slim:latest',
@@ -2771,44 +2999,93 @@ export function renderUiHtml(): string {
       },
       budget: { maxWallTimeSec: 900, stepBashBudget: 15 }
     };
+    var raw = entry ? entry.raw : {
+      taskId: draftId,
+      objective: baseTpl.objective || 'Verify target endpoint behavior.',
+      target: {
+        name: draftId,
+        endpoints: (baseTpl.target && baseTpl.target.endpoints) || ['http://host.docker.internal:8080'],
+        notes: (baseTpl.target && baseTpl.target.notes) || ''
+      },
+      sandbox: baseTpl.sandbox || {
+        containerMode: 'ephemeral',
+        image: 'drink-kali-slim:latest',
+        network: 'bridge',
+        addHostGateway: true,
+        commandTimeoutSec: 90,
+        memoryMb: 2048,
+        cpus: 2,
+        pidsLimit: 256,
+        keepContainer: false,
+        truncation: { enabled: true, maxLines: 120, headLines: 50, tailLines: 50, maxBytes: 24576 }
+      },
+      budget: baseTpl.budget || { maxWallTimeSec: 900, stepBashBudget: 15 }
+    };
     var sb = raw.sandbox || {};
     var tr = sb.truncation || {};
     var bg = raw.budget || {};
     var tgt = raw.target || {};
-    var fileValue = isNew ? 'my-task.local.json' : (entry ? (readonly ? suggestLocalFilename(entry.file) : entry.file) : 'my-task.local.json');
+    var fileValue = isNew
+      ? slugToLocalFile(draftId, 'task')
+      : (entry ? (readonly ? suggestLocalFilename(entry.file) : entry.file) : slugToLocalFile(draftId, 'task'));
 
     var html = '<div class="cfg-layout">';
-    html += '<div class="panel"><div class="panel-head"><span class="panel-title">任务列表 (' + tasks.length + ')</span>';
+    html += '<div class="panel"><div class="panel-head"><span class="panel-title">任务配置 (' + localTasks.length + ')</span>';
     html += '<button class="btn btn-primary" type="button" id="btnNewTask">+ 新建任务</button></div>';
     html += '<div class="panel-body"><div class="cfg-list">';
-    if (!tasks.length) {
-      html += '<div class="muted" style="padding:14px 4px;text-align:center;">暂无任务配置</div>';
+    html += '<div class="cfg-section-title" style="margin-top:0;">独立任务配置（*.local.json）</div>';
+    if (!localTasks.length) {
+      html += '<div class="muted" style="padding:10px 4px;text-align:center;font-size:11.5px;">暂无独立任务配置<br/>点击“+ 新建任务”或从“+ 新建运行”自动保存</div>';
     }
-    for (var i = 0; i < tasks.length; i++) {
-      var item = tasks[i];
+    for (var i = 0; i < localTasks.length; i++) {
+      var item = localTasks[i];
       html += '<button type="button" class="cfg-item' + (state.selectedTaskFile === item.file ? ' active' : '') + '" data-select-task="' + escHtml(item.file) + '">';
       html += '<div class="cfg-item-top"><span class="cfg-item-name" title="' + escHtml(item.file) + '">' + escHtml(item.file) + '</span>';
-      html += '<span class="badge ' + (item.readonly ? '' : 'ok') + '">' + (item.readonly ? '模板只读' : '本地') + '</span></div>';
+      html += '<span class="badge ok">独立</span></div>';
       html += '<div class="stream-note">' + escHtml(item.taskId) + '</div>';
       html += '<div class="stream-note">' + escHtml((item.target && item.target.endpoints ? item.target.endpoints[0] : '') || '') + '</div>';
       html += '</button>';
     }
+    if (exampleTasks.length > 0) {
+      html += '<div class="cfg-section-title" style="margin-top:10px;">只读示例模板（*.example.json）</div>';
+      for (var ei = 0; ei < exampleTasks.length; ei++) {
+        var eItem = exampleTasks[ei];
+        html += '<button type="button" class="cfg-item' + (state.selectedTaskFile === eItem.file ? ' active' : '') + '" data-select-task="' + escHtml(eItem.file) + '">';
+        html += '<div class="cfg-item-top"><span class="cfg-item-name" title="' + escHtml(eItem.file) + '">' + escHtml(eItem.file) + '</span>';
+        html += '<span class="badge">模板只读</span></div>';
+        html += '<div class="stream-note">' + escHtml(eItem.taskId) + '</div>';
+        html += '</button>';
+      }
+    }
     html += '</div></div></div>';
 
-    html += '<div class="panel"><div class="panel-head"><span class="panel-title">' + (isNew ? '新建任务配置' : (entry ? escHtml(entry.file) : '选择任务配置')) + '</span>';
+    html += '<div class="panel"><div class="panel-head"><span class="panel-title">' + (isNew ? '新建独立任务配置' : (entry ? escHtml(entry.file) : '选择任务配置')) + '</span>';
     html += '<div class="tabs">';
     html += '<button type="button" class="tab' + (state.taskEditorMode === 'form' ? ' active' : '') + '" data-task-mode="form">表单模式</button>';
     html += '<button type="button" class="tab' + (state.taskEditorMode === 'json' ? ' active' : '') + '" data-task-mode="json">JSON 模式</button>';
     html += '</div></div><div class="panel-body"><form id="taskCfgForm" style="display:flex;flex-direction:column;gap:10px;">';
 
+    if (isNew && state.configs.templates && state.configs.templates.length > 0) {
+      var curTplId = (state.taskTplDraft && state.taskTplDraft.id) || state.configs.templates[0].id;
+      html += '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:8px 10px;border:1px solid var(--border);border-radius:7px;background:var(--bg);">';
+      html += '<span class="stream-note" style="font-weight:600;color:var(--text-dim);">套用模板预设</span>';
+      html += '<select id="tApplyTpl" style="flex:1;min-width:180px;background:var(--bg-elev);border:1px solid var(--border-strong);border-radius:6px;padding:4px 8px;">';
+      for (var tpi = 0; tpi < state.configs.templates.length; tpi++) {
+        var tp = state.configs.templates[tpi];
+        html += '<option value="' + escHtml(tp.id) + '"' + (tp.id === curTplId ? ' selected' : '') + '>' + escHtml(tp.name) + '</option>';
+      }
+      html += '</select>';
+      html += '<button type="button" class="btn" id="btnApplyTaskTpl">应用模板</button>';
+      html += '</div>';
+    }
     if (readonly) {
-      html += '<div class="status-banner info">当前为仓库示例模板（只读）。编辑后点击保存会另存为 *.local.json（已 gitignore）。</div>';
+      html += '<div class="status-banner info">当前为仓库示例模板（只读）。编辑后点击保存会另存为独立的 *.local.json（已 gitignore）。</div>';
     }
     if (state.cfgMsg) {
       html += '<div class="status-banner ' + escHtml(state.cfgMsg.kind) + '">' + escHtml(state.cfgMsg.text) + '</div>';
     }
 
-    html += '<div class="field"><label for="tFile">配置文件名（须以 .local.json 结尾）</label><input id="tFile" type="text" value="' + escHtml(fileValue) + '" required /></div>';
+    html += '<div class="field"><label for="tFile">独立配置文件名（随 taskId 自动生成，须以 .local.json 结尾）</label><input id="tFile" type="text" value="' + escHtml(fileValue) + '" required /></div>';
 
     if (state.taskEditorMode === 'json') {
       html += '<div class="field"><label for="tRawJson">完整 TaskConfig JSON</label><textarea id="tRawJson" style="min-height:360px;">' + escHtml(JSON.stringify(raw, null, 2)) + '</textarea></div>';
@@ -2991,10 +3268,23 @@ export function renderUiHtml(): string {
     var btnNewModel = document.getElementById('btnNewModel');
     if (btnNewModel) btnNewModel.addEventListener('click', function () {
       state.selectedModelFile = '__new__';
+      state.newDraftModelId = makeDefaultModelId();
+      state.draftFileManual = false;
       state.cfgMsg = null;
       state.cfgTestResult = null;
       renderConfigCenter();
     });
+    var mProfileIdEl = document.getElementById('mProfileId');
+    var mFileEl = document.getElementById('mFile');
+    if (state.selectedModelFile === '__new__' && mProfileIdEl && mFileEl) {
+      mFileEl.addEventListener('input', function () { state.draftFileManual = true; });
+      mProfileIdEl.addEventListener('input', function () {
+        state.newDraftModelId = this.value.trim();
+        if (!state.draftFileManual) {
+          mFileEl.value = slugToLocalFile(this.value, 'model');
+        }
+      });
+    }
     var selModels = container.querySelectorAll('[data-select-model]');
     for (var mi = 0; mi < selModels.length; mi++) {
       selModels[mi].addEventListener('click', function () {
@@ -3011,27 +3301,50 @@ export function renderUiHtml(): string {
         if (dl) dl.innerHTML = buildBuiltinModelOptions(this.value.trim());
       });
     }
+    var btnCancelTestModel = document.getElementById('btnCancelTestModel');
+    if (btnCancelTestModel) {
+      btnCancelTestModel.addEventListener('click', function () {
+        if (state.cfgTestAbort) {
+          state.cfgTestAbort.abort();
+        }
+      });
+    }
     var btnTestModel = document.getElementById('btnTestModel');
     if (btnTestModel) {
       btnTestModel.addEventListener('click', function () {
         try {
           var p = readModelFormPayload();
+          if (state.cfgTestAbort) {
+            state.cfgTestAbort.abort();
+          }
+          var ac = new AbortController();
+          state.cfgTestAbort = ac;
           state.cfgTesting = true;
           state.cfgMsg = null;
           state.cfgTestResult = null;
-          btnTestModel.disabled = true;
-          btnTestModel.textContent = '测试中...';
+          renderConfigCenter();
           fetchJson('/api/configs/models/test', {
             method: 'POST',
             headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ profile: p.profile, inlineApiKey: p.apiKeyValue || undefined })
+            body: JSON.stringify({ profile: p.profile, inlineApiKey: p.apiKeyValue || undefined }),
+            signal: ac.signal
           }).then(function (res) {
-            state.cfgTestResult = res;
+            if (state.cfgTestAbort === ac) {
+              state.cfgTestResult = res;
+            }
           }).catch(function (err) {
-            state.cfgTestResult = { ok: false, latencyMs: 0, error: err.message };
+            if (state.cfgTestAbort !== ac) return;
+            if (err && err.name === 'AbortError') {
+              state.cfgTestResult = { ok: false, latencyMs: 0, error: '已手动取消连通性测试。' };
+            } else {
+              state.cfgTestResult = { ok: false, latencyMs: 0, error: err.message };
+            }
           }).finally(function () {
-            state.cfgTesting = false;
-            renderConfigCenter();
+            if (state.cfgTestAbort === ac) {
+              state.cfgTestAbort = null;
+              state.cfgTesting = false;
+              renderConfigCenter();
+            }
           });
         } catch (err) {
           state.cfgMsg = { kind: 'err', text: err.message };
@@ -3084,13 +3397,44 @@ export function renderUiHtml(): string {
     var btnNewTask = document.getElementById('btnNewTask');
     if (btnNewTask) btnNewTask.addEventListener('click', function () {
       state.selectedTaskFile = '__new__';
+      state.newDraftTaskId = makeDefaultTaskId();
+      state.taskTplDraft = (state.configs.templates && state.configs.templates[0]) || null;
+      state.draftFileManual = false;
       state.cfgMsg = null;
       renderConfigCenter();
     });
+    var btnApplyTaskTpl = document.getElementById('btnApplyTaskTpl');
+    if (btnApplyTaskTpl) {
+      btnApplyTaskTpl.addEventListener('click', function () {
+        var tplSel = document.getElementById('tApplyTpl');
+        var tplId = tplSel ? tplSel.value : '';
+        var foundTpl = (state.configs.templates || []).find(function (t) { return t.id === tplId; });
+        if (foundTpl) {
+          state.taskTplDraft = foundTpl;
+          var curTid = document.getElementById('tTaskId');
+          if (curTid && curTid.value.trim()) state.newDraftTaskId = curTid.value.trim();
+          state.cfgMsg = { kind: 'info', text: '已套用模板“' + foundTpl.name + '”，保留当前任务 ID 与文件名。' };
+          renderConfigCenter();
+        }
+      });
+    }
+    var tTaskIdEl = document.getElementById('tTaskId');
+    var tFileEl = document.getElementById('tFile');
+    if (state.selectedTaskFile === '__new__' && tTaskIdEl && tFileEl) {
+      tFileEl.addEventListener('input', function () { state.draftFileManual = true; });
+      tTaskIdEl.addEventListener('input', function () {
+        state.newDraftTaskId = this.value.trim();
+        if (!state.draftFileManual) {
+          tFileEl.value = slugToLocalFile(this.value, 'task');
+        }
+      });
+    }
     var selTasks = container.querySelectorAll('[data-select-task]');
     for (var ti = 0; ti < selTasks.length; ti++) {
       selTasks[ti].addEventListener('click', function () {
         state.selectedTaskFile = this.getAttribute('data-select-task');
+        state.taskTplDraft = null;
+        state.draftFileManual = false;
         state.cfgMsg = null;
         renderConfigCenter();
       });
@@ -3286,12 +3630,17 @@ export function renderUiHtml(): string {
   // Nav & Modal bindings
   document.getElementById('navRuns').addEventListener('click', function () { setMainView('runs'); });
   document.getElementById('navConfig').addEventListener('click', function () { setMainView('config'); });
-  document.getElementById('btnOpenLaunch').addEventListener('click', openLaunchModal);
+  document.getElementById('btnOpenLaunch').addEventListener('click', function () { openLaunchModal(null); });
   document.getElementById('btnCloseLaunch').addEventListener('click', function () {
     document.getElementById('launchModal').classList.remove('open');
   });
   document.getElementById('btnCancelLaunch').addEventListener('click', function () {
     document.getElementById('launchModal').classList.remove('open');
+  });
+  document.getElementById('btnJumpModelCfg').addEventListener('click', function () {
+    document.getElementById('launchModal').classList.remove('open');
+    state.cfgTab = 'models';
+    setMainView('config');
   });
   document.getElementById('btnCloseOutput').addEventListener('click', function () {
     document.getElementById('outputModal').classList.remove('open');
@@ -3302,8 +3651,22 @@ export function renderUiHtml(): string {
       navigator.clipboard.writeText(txt);
     }
   });
-  document.getElementById('cfgTask').addEventListener('change', syncTaskFormDefaults);
+  document.getElementById('cfgTemplate').addEventListener('change', syncTemplateDefaults);
   document.getElementById('cfgModel').addEventListener('change', syncModelHint);
+  document.getElementById('cfgSaveTaskFile').addEventListener('input', function () {
+    this.setAttribute('data-manual', '1');
+  });
+  document.getElementById('cfgTaskId').addEventListener('input', function () {
+    var saveFileEl = document.getElementById('cfgSaveTaskFile');
+    var saveChk = document.getElementById('cfgSaveTask');
+    if (saveFileEl.getAttribute('data-manual') !== '1') {
+      saveFileEl.value = slugToLocalFile(this.value, 'task');
+    }
+    var tplVal = document.getElementById('cfgTemplate').value || '';
+    if (tplVal.indexOf('local:') === 0 && saveFileEl.value !== tplVal.slice(6)) {
+      saveChk.checked = true;
+    }
+  });
   document.getElementById('cfgArch').addEventListener('change', function () {
     document.getElementById('stepBashField').style.display = this.value === 'v1' ? '' : 'none';
   });
@@ -3314,21 +3677,36 @@ export function renderUiHtml(): string {
     errEl.classList.remove('show');
     var submitBtn = document.getElementById('btnSubmitLaunch');
     submitBtn.disabled = true;
+    var tplVal = document.getElementById('cfgTemplate').value || '';
+    var taskIdVal = document.getElementById('cfgTaskId').value.trim();
+    var saveChecked = document.getElementById('cfgSaveTask').checked;
+    var saveFileVal = document.getElementById('cfgSaveTaskFile').value.trim();
     var body = {
       arch: document.getElementById('cfgArch').value,
-      taskFile: document.getElementById('cfgTask').value,
       modelFile: document.getElementById('cfgModel').value,
       runId: document.getElementById('cfgRunId').value.trim() || undefined,
       overwrite: document.getElementById('cfgOverwrite').checked,
       keepContainer: document.getElementById('cfgKeepContainer').checked,
       taskOverrides: {
+        taskId: taskIdVal || undefined,
+        targetName: taskIdVal || undefined,
         endpoints: document.getElementById('cfgEndpoints').value,
         objective: document.getElementById('cfgObjective').value,
         notes: document.getElementById('cfgNotes').value,
         maxWallTimeSec: document.getElementById('cfgMaxWall').value ? Number(document.getElementById('cfgMaxWall').value) : undefined,
-        stepBashBudget: document.getElementById('cfgStepBash').value ? Number(document.getElementById('cfgStepBash').value) : undefined
+        stepBashBudget: document.getElementById('cfgStepBash').value ? Number(document.getElementById('cfgStepBash').value) : undefined,
+        commandTimeoutSec: document.getElementById('cfgCmdTimeout').value ? Number(document.getElementById('cfgCmdTimeout').value) : undefined,
+        sandboxImage: document.getElementById('cfgSandboxImage').value.trim() || undefined
       }
     };
+    if (tplVal.indexOf('local:') === 0) {
+      body.taskFile = tplVal.slice(6);
+    } else {
+      body.templateId = tplVal;
+    }
+    if (saveChecked && saveFileVal) {
+      body.saveTaskAs = saveFileVal;
+    }
     fetchJson('/api/runs/start', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -3337,10 +3715,13 @@ export function renderUiHtml(): string {
       document.getElementById('launchModal').classList.remove('open');
       state.selectedRunId = res.runId;
       state.selectedNodeId = null;
+      state.rightTab = null;
+      state.dagZoom = 'fit';
       state.lastDetailSig = '';
       state.mainView = 'runs';
       document.getElementById('navRuns').classList.add('active');
       document.getElementById('navConfig').classList.remove('active');
+      reloadConfigsOnly();
       refreshAll();
     }).catch(function (err) {
       errEl.textContent = err.message;

@@ -192,6 +192,14 @@ export function validateModelProfile(profile: ModelProfile): void {
   if (!profile.profileId || typeof profile.profileId !== "string" || !profile.profileId.trim()) {
     throw new Error("Invalid model profile: profileId must be a non-empty string");
   }
+  if (
+    profile.timeoutMs !== undefined &&
+    (typeof profile.timeoutMs !== "number" ||
+      !Number.isFinite(profile.timeoutMs) ||
+      profile.timeoutMs <= 0)
+  ) {
+    throw new Error("Invalid model profile: timeoutMs must be a positive number (ms)");
+  }
   if (profile.mode === "builtin") {
     if (!profile.provider || !profile.modelId) {
       throw new Error("Invalid builtin model profile: provider and modelId are required");

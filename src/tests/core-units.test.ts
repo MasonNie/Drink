@@ -4,8 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import type { Usage } from "@earendil-works/pi-ai";
-import { normalizeTaskConfig, resolveModelProfile } from "../config/loader.js";
+import { normalizeTaskConfig, resolveModelProfile, validateModelProfile } from "../config/loader.js";
 import { DefaultBudgetTracker } from "../core/budget.js";
+import { RunPauseController } from "../core/pause.js";
 import { projectGraphForDecide } from "../graph/projection.js";
 import { computeBashSignature, normalizeBashCommand } from "../graph/signature.js";
 import { GraphStore, reduceGraph } from "../graph/store.js";
@@ -656,3 +657,76 @@ test("formatInspectReport renders supportingFactIds and BLOCKED tag, formatCompa
   assert.ok(compareText.includes("- V1 [decider_stop (achieved)]: V1 proof=ok"));
   assert.ok(compareText.includes("- Baseline [decider_stop]: Base proof=ok"));
 });
+
+test("RunPauseController pauses cooperatively, excludes paused time from budget, and wakes on abort", async () => {
+  const pause = new RunPauseController();
+  const startedAtMs = Date.now();
+  const budget = new DefaultBudgetTracker({ maxWallTimeSec: 10 }, startedAtMs, pause);
+
+  pause.pause();
+  assert.equal(pause.isPaused(), true);
+  assert.equal(pause.isWaiting(), false);
+
+  let resumed = false;
+  const waiter = pause.waitIfPaused().then(() => {
+    resumed = true;
+  });
+
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(pause.isWaiting(), true);
+  assert.equal(resumed, false);
+
+  await new Promise((r) => setTimeout(r, 60));
+  const elapsedWhilePaused = budget.snapshot().elapsedMs;
+  const pausedDuration = pause.getPausedDurationMs();
+  assert.ok(pausedDuration >= 60, `expected pausedDuration >= 60ms, got ${pausedDuration}`);
+  assert.ok(
+    elapsedWhilePaused < 50,
+    `expected active elapsed time to exclude pause, got ${elapsedWhilePaused}ms`,
+  );
+
+  pause.resume();
+  await waiter;
+  assert.equal(resumed, true);
+  assert.equal(pause.isPaused(), false);
+  assert.equal(pause.isWaiting(), false);
+
+  // Abort wakes a parked waiter immediately
+  pause.pause();
+  const ac = new AbortController();
+  let abortReleased = false;
+  const abortWaiter = pause.waitIfPaused(ac.signal).then(() => {
+    abortReleased = true;
+  });
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(pause.isWaiting(), true);
+  assert.equal(abortReleased, false);
+  ac.abort();
+  await abortWaiter;
+  assert.equal(abortReleased, true);
+
+  // Invalid timeoutMs is rejected
+  assert.throws(
+    () =>
+      validateModelProfile({
+        profileId: "bad-timeout",
+        mode: "builtin",
+        provider: "deepseek",
+        modelId: "deepseek-chat",
+        timeoutMs: 0,
+      }),
+    /timeoutMs/,
+  );
+  assert.throws(
+    () =>
+      validateModelProfile({
+        profileId: "neg-timeout",
+        mode: "builtin",
+        provider: "deepseek",
+        modelId: "deepseek-chat",
+        timeoutMs: -500,
+      }),
+    /timeoutMs/,
+  );
+});
+

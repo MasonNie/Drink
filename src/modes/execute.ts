@@ -1,3 +1,4 @@
+import type { PauseGate } from "../core/pause.js";
 import type { BudgetConfig, ResolvedModelConfig, TargetSpec } from "../types/config.js";
 import type {
   ActionAttemptRecord,
@@ -58,6 +59,7 @@ export interface RunExecuteOptions {
   budget: BudgetTracker;
   trace: TraceCollector;
   signal?: AbortSignal;
+  pauseGate?: PauseGate;
 }
 
 function buildExecuteUserPrompt(
@@ -166,6 +168,7 @@ export async function runExecute(opts: RunExecuteOptions): Promise<ExecuteOutcom
     budget: opts.budget,
     trace: opts.trace,
     signal: opts.signal,
+    ...(opts.pauseGate ? { pauseGate: opts.pauseGate } : {}),
     beforeToolCall: async ({ toolCall }) => {
       if (inConcludePhase && toolCall.name !== "submit_fact") {
         return {

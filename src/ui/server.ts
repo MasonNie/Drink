@@ -18,9 +18,12 @@ import {
   validateModelProfile,
 } from "../config/loader.js";
 import { runV1 } from "../core/outer-loop.js";
+import { RunPauseController } from "../core/pause.js";
 import { runBaseline } from "../modes/baseline.js";
 import type { ModelProfile, RunArchitecture, TaskConfig } from "../types/config.js";
+import type { SandboxExecutor } from "../types/runtime.js";
 import {
+  BUILTIN_TASK_TEMPLATES,
   getBuiltinModelCatalog,
   isSafeRunId,
   listConfigs,
@@ -33,6 +36,7 @@ import {
 import { renderUiHtml } from "./page.js";
 
 const MAX_BODY_BYTES = 1_048_576;
+const DEFAULT_MODEL_TEST_TIMEOUT_MS = 120_000;
 const WRITABLE_LOCAL_CONFIG_RE = /^[a-zA-Z0-9._-]+\.local\.json$/;
 
 export interface UiServerOptions {
@@ -41,6 +45,8 @@ export interface UiServerOptions {
   runsDir?: string;
   configsDir?: string;
   envFile?: string;
+  /** Optional sandbox factory override for testing. */
+  createSandbox?: (runId: string, hostWorkspaceDir: string) => Promise<SandboxExecutor>;
 }
 
 export interface UiServerHandle {
@@ -54,6 +60,9 @@ export interface UiServerHandle {
 interface StartRunRequestBody {
   arch?: unknown;
   taskFile?: unknown;
+  templateId?: unknown;
+  task?: unknown;
+  saveTaskAs?: unknown;
   modelFile?: unknown;
   runId?: unknown;
   overwrite?: unknown;
@@ -66,6 +75,7 @@ interface StartRunRequestBody {
     notes?: unknown;
     maxWallTimeSec?: unknown;
     stepBashBudget?: unknown;
+    commandTimeoutSec?: unknown;
     sandboxImage?: unknown;
   };
 }
@@ -309,12 +319,26 @@ export async function startUiServer(opts?: UiServerOptions): Promise<UiServerHan
         } catch (err) {
           throw new UiHttpError(400, err instanceof Error ? err.message : String(err));
         }
+        const effectiveTimeoutMs =
+          typeof profile.timeoutMs === "number" &&
+          Number.isFinite(profile.timeoutMs) &&
+          profile.timeoutMs > 0
+            ? Math.floor(profile.timeoutMs)
+            : DEFAULT_MODEL_TEST_TIMEOUT_MS;
         const inlineKey =
           typeof body.inlineApiKey === "string" && body.inlineApiKey.trim()
             ? body.inlineApiKey.trim()
             : undefined;
         const tempEnvVar = inlineKey && profile.apiKeyEnv ? profile.apiKeyEnv : undefined;
         const prevEnvVal = tempEnvVar ? process.env[tempEnvVar] : undefined;
+
+        const clientAbort = new AbortController();
+        const onResClose = () => {
+          if (!res.writableEnded) clientAbort.abort();
+        };
+        res.once("close", onResClose);
+        const timeoutSignal = AbortSignal.timeout(effectiveTimeoutMs);
+        const combinedSignal = AbortSignal.any([clientAbort.signal, timeoutSignal]);
 
         const startedAt = Date.now();
         try {
@@ -326,7 +350,12 @@ export async function startUiServer(opts?: UiServerOptions): Promise<UiServerHan
             resolved = resolveModelProfile(profile);
           } catch (err) {
             const msg = err instanceof Error ? err.message : String(err);
-            sendJson(res, 200, { ok: false, latencyMs: Date.now() - startedAt, error: msg });
+            sendJson(res, 200, {
+              ok: false,
+              latencyMs: Date.now() - startedAt,
+              timeoutMs: effectiveTimeoutMs,
+              error: msg,
+            });
             return;
           }
           const effectiveApiKey = inlineKey ?? resolved.apiKey;
@@ -338,16 +367,21 @@ export async function startUiServer(opts?: UiServerOptions): Promise<UiServerHan
             {
               ...(effectiveApiKey !== undefined ? { apiKey: effectiveApiKey } : {}),
               maxTokens: 16,
-              signal: AbortSignal.timeout(20_000),
+              timeoutMs: effectiveTimeoutMs,
+              signal: combinedSignal,
             },
           );
           const latencyMs = Date.now() - startedAt;
           if (resp.stopReason === "error" || resp.stopReason === "aborted") {
+            const errText = timeoutSignal.aborted
+              ? `Request timed out after ${effectiveTimeoutMs}ms (可调大该模型配置中的 timeoutMs 后重试).`
+              : (resp.errorMessage ?? `Model returned stopReason=${resp.stopReason}`);
             sendJson(res, 200, {
               ok: false,
               latencyMs,
+              timeoutMs: effectiveTimeoutMs,
               stopReason: resp.stopReason,
-              error: resp.errorMessage ?? `Model returned stopReason=${resp.stopReason}`,
+              error: errText,
             });
             return;
           }
@@ -360,17 +394,25 @@ export async function startUiServer(opts?: UiServerOptions): Promise<UiServerHan
           sendJson(res, 200, {
             ok: true,
             latencyMs,
+            timeoutMs: effectiveTimeoutMs,
             responseModel: resp.model,
             stopReason: resp.stopReason,
             preview: preview || "(empty text reply)",
           });
         } catch (err) {
+          const errText = timeoutSignal.aborted
+            ? `Request timed out after ${effectiveTimeoutMs}ms (可调大该模型配置中的 timeoutMs 后重试).`
+            : err instanceof Error
+              ? err.message
+              : String(err);
           sendJson(res, 200, {
             ok: false,
             latencyMs: Date.now() - startedAt,
-            error: err instanceof Error ? err.message : String(err),
+            timeoutMs: effectiveTimeoutMs,
+            error: errText,
           });
         } finally {
+          res.off("close", onResClose);
           if (tempEnvVar) {
             if (prevEnvVal === undefined) delete process.env[tempEnvVar];
             else process.env[tempEnvVar] = prevEnvVal;
@@ -464,21 +506,49 @@ export async function startUiServer(opts?: UiServerOptions): Promise<UiServerHan
         }
         const arch: RunArchitecture = rawBody.arch;
 
-        if (typeof rawBody.taskFile !== "string" || !rawBody.taskFile.trim()) {
-          throw new UiHttpError(400, "taskFile is required.");
-        }
         if (typeof rawBody.modelFile !== "string" || !rawBody.modelFile.trim()) {
           throw new UiHttpError(400, "modelFile is required.");
         }
 
-        const taskPath = resolveConfigPath(configsDir, rawBody.taskFile);
         const modelPath = resolveConfigPath(configsDir, rawBody.modelFile);
 
         let task: TaskConfig;
-        try {
-          task = await loadTaskConfig(taskPath);
-        } catch (err) {
-          throw new UiHttpError(400, err instanceof Error ? err.message : String(err));
+        if (rawBody.task && typeof rawBody.task === "object") {
+          try {
+            task = normalizeTaskConfig(rawBody.task as TaskConfig);
+          } catch (err) {
+            throw new UiHttpError(400, err instanceof Error ? err.message : String(err));
+          }
+        } else if (typeof rawBody.taskFile === "string" && rawBody.taskFile.trim()) {
+          const taskPath = resolveConfigPath(configsDir, rawBody.taskFile);
+          try {
+            task = await loadTaskConfig(taskPath);
+          } catch (err) {
+            throw new UiHttpError(400, err instanceof Error ? err.message : String(err));
+          }
+        } else if (typeof rawBody.templateId === "string" && rawBody.templateId.trim()) {
+          const templateId = rawBody.templateId.trim();
+          if (templateId.startsWith("file:")) {
+            const tplPath = resolveConfigPath(configsDir, templateId.slice(5));
+            try {
+              task = await loadTaskConfig(tplPath);
+            } catch (err) {
+              throw new UiHttpError(400, err instanceof Error ? err.message : String(err));
+            }
+          } else {
+            const found = BUILTIN_TASK_TEMPLATES.find((t) => t.id === templateId);
+            if (!found) {
+              throw new UiHttpError(400, `Unknown task template: ${templateId}`);
+            }
+            const cloned = structuredClone(found.task);
+            try {
+              task = normalizeTaskConfig(cloned);
+            } catch (err) {
+              throw new UiHttpError(400, err instanceof Error ? err.message : String(err));
+            }
+          }
+        } else {
+          throw new UiHttpError(400, "templateId, taskFile, or task is required.");
         }
 
         const ov = rawBody.taskOverrides;
@@ -486,26 +556,32 @@ export async function startUiServer(opts?: UiServerOptions): Promise<UiServerHan
           const overrideEndpoints = parseEndpoints(ov.endpoints);
           const maxWallTimeSec = parsePositiveNumber(ov.maxWallTimeSec, "maxWallTimeSec");
           const stepBashBudget = parsePositiveNumber(ov.stepBashBudget, "stepBashBudget");
+          const commandTimeoutSec = parsePositiveNumber(ov.commandTimeoutSec, "commandTimeoutSec");
+          const overrideTaskId =
+            typeof ov.taskId === "string" && ov.taskId.trim() ? ov.taskId.trim() : undefined;
+          const overrideTargetName =
+            typeof ov.targetName === "string" && ov.targetName.trim()
+              ? ov.targetName.trim()
+              : undefined;
           const notes =
             typeof ov.notes === "string"
               ? ov.notes.trim() || undefined
               : task.target.notes;
+          const nextTargetName =
+            overrideTargetName ??
+            (overrideTaskId && task.target.name === "target-service"
+              ? overrideTaskId
+              : task.target.name);
           const merged: TaskConfig = {
             ...task,
-            taskId:
-              typeof ov.taskId === "string" && ov.taskId.trim()
-                ? ov.taskId.trim()
-                : task.taskId,
+            taskId: overrideTaskId ?? task.taskId,
             objective:
               typeof ov.objective === "string" && ov.objective.trim()
                 ? ov.objective.trim()
                 : task.objective,
             target: {
               ...task.target,
-              name:
-                typeof ov.targetName === "string" && ov.targetName.trim()
-                  ? ov.targetName.trim()
-                  : task.target.name,
+              name: nextTargetName,
               endpoints: overrideEndpoints ?? task.target.endpoints,
               ...(notes !== undefined ? { notes } : {}),
             },
@@ -514,6 +590,7 @@ export async function startUiServer(opts?: UiServerOptions): Promise<UiServerHan
               ...(typeof ov.sandboxImage === "string" && ov.sandboxImage.trim()
                 ? { image: ov.sandboxImage.trim() }
                 : {}),
+              ...(commandTimeoutSec !== undefined ? { commandTimeoutSec } : {}),
             },
             budget: {
               ...task.budget,
@@ -537,6 +614,11 @@ export async function startUiServer(opts?: UiServerOptions): Promise<UiServerHan
           resolvedModel = resolveModelProfile(profile);
         } catch (err) {
           throw new UiHttpError(400, err instanceof Error ? err.message : String(err));
+        }
+
+        let saveTarget: { file: string; path: string } | undefined;
+        if (typeof rawBody.saveTaskAs === "string" && rawBody.saveTaskAs.trim()) {
+          saveTarget = resolveWritableLocalConfigPath(configsDir, rawBody.saveTaskAs);
         }
 
         const requestedRunId =
@@ -565,12 +647,20 @@ export async function startUiServer(opts?: UiServerOptions): Promise<UiServerHan
           );
         }
 
+        let savedTaskFile: string | undefined;
+        if (saveTarget) {
+          await writeJsonAtomic(saveTarget.path, task);
+          savedTaskFile = saveTarget.file;
+        }
+
         const controller = new AbortController();
+        const pauseController = new RunPauseController();
         const info: ActiveRunInfo = {
           runId: requestedRunId,
           arch,
           startedAtMs: Date.now(),
           controller,
+          pauseController,
           taskId: task.taskId,
           modelProfileId: resolvedModel.profileId,
           provider: resolvedModel.model.provider,
@@ -584,6 +674,8 @@ export async function startUiServer(opts?: UiServerOptions): Promise<UiServerHan
           overwrite,
           ...(keepContainer ? { keepContainer: true } : {}),
           signal: controller.signal,
+          pauseGate: pauseController,
+          ...(opts?.createSandbox ? { createSandbox: opts.createSandbox } : {}),
         };
 
         const taskPromise =
@@ -599,7 +691,12 @@ export async function startUiServer(opts?: UiServerOptions): Promise<UiServerHan
             activeRuns.delete(requestedRunId);
           });
 
-        sendJson(res, 202, { runId: requestedRunId, arch, status: "started" });
+        sendJson(res, 202, {
+          runId: requestedRunId,
+          arch,
+          status: "started",
+          ...(savedTaskFile ? { savedTaskFile } : {}),
+        });
         return;
       }
 
@@ -609,6 +706,40 @@ export async function startUiServer(opts?: UiServerOptions): Promise<UiServerHan
         const ref = parsedUrl.searchParams.get("ref") ?? "";
         const result = await readSpilledOutput(runsDir, runId, ref);
         sendJson(res, 200, result);
+        return;
+      }
+
+      const pauseMatch = pathname.match(/^\/api\/runs\/([^/]+)\/pause$/);
+      if (method === "POST" && pauseMatch) {
+        const runId = decodeURIComponent(pauseMatch[1]!);
+        if (!isSafeRunId(runId)) {
+          throw new UiHttpError(400, "Invalid runId.");
+        }
+        const active = activeRuns.get(runId);
+        if (!active) {
+          throw new UiHttpError(404, `No active UI-managed run found for ${runId}.`);
+        }
+        active.pauseController?.pause();
+        sendJson(res, 200, {
+          runId,
+          paused: true,
+          waiting: Boolean(active.pauseController?.isWaiting()),
+        });
+        return;
+      }
+
+      const resumeMatch = pathname.match(/^\/api\/runs\/([^/]+)\/resume$/);
+      if (method === "POST" && resumeMatch) {
+        const runId = decodeURIComponent(resumeMatch[1]!);
+        if (!isSafeRunId(runId)) {
+          throw new UiHttpError(400, "Invalid runId.");
+        }
+        const active = activeRuns.get(runId);
+        if (!active) {
+          throw new UiHttpError(404, `No active UI-managed run found for ${runId}.`);
+        }
+        active.pauseController?.resume();
+        sendJson(res, 200, { runId, paused: false });
         return;
       }
 
@@ -623,6 +754,7 @@ export async function startUiServer(opts?: UiServerOptions): Promise<UiServerHan
           throw new UiHttpError(404, `No active UI-managed run found for ${runId}.`);
         }
         active.controller.abort();
+        active.pauseController?.resume();
         sendJson(res, 200, { runId, aborted: true });
         return;
       }
@@ -683,6 +815,7 @@ export async function startUiServer(opts?: UiServerOptions): Promise<UiServerHan
       sendError(res, 500, err instanceof Error ? err.message : String(err));
     }
   });
+  server.requestTimeout = 0;
 
   await new Promise<void>((resolvePromise, rejectPromise) => {
     server.once("error", rejectPromise);
@@ -703,6 +836,7 @@ export async function startUiServer(opts?: UiServerOptions): Promise<UiServerHan
     close: async () => {
       for (const info of activeRuns.values()) {
         info.controller.abort();
+        info.pauseController?.resume();
       }
       await new Promise<void>((resolvePromise) => {
         server.close(() => resolvePromise());
