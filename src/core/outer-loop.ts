@@ -4,6 +4,7 @@ import { join, resolve } from "node:path";
 import type { BudgetConfig, ResolvedModelConfig, TaskConfig } from "../types/config.js";
 import type { DeciderOutcome, StepNode, StopReasonKind } from "../types/graph.js";
 import type { RunResult, SandboxExecutor } from "../types/runtime.js";
+import { prepareCapabilityBundle } from "../capabilities/runtime.js";
 import { DEFAULT_TRUNCATION_CONFIG } from "../config/loader.js";
 import { GraphStore, readGraphEvents } from "../graph/store.js";
 import { computeRunMetrics } from "../inspect/metrics.js";
@@ -32,6 +33,8 @@ export interface RunV1Options {
   onBudgetReady?: (budget: DefaultBudgetTracker) => void;
   /** Optional sandbox factory override for testing. */
   createSandbox?: (runId: string, hostWorkspaceDir: string) => Promise<SandboxExecutor>;
+  /** Optional fetch override for testing web_fetch / web_search. */
+  fetchImpl?: typeof fetch;
 }
 
 /**
@@ -73,6 +76,13 @@ export async function runV1(
     options?.keepContainer !== undefined
       ? { ...task.sandbox, keepContainer: options.keepContainer }
       : task.sandbox;
+
+  const capBundle = await prepareCapabilityBundle(task.capabilities, {
+    hostWorkspaceDir: workspaceDir,
+    containerWorkspaceDir: "/workspace",
+    ...(effectiveSandboxCfg.truncation ? { truncation: effectiveSandboxCfg.truncation } : {}),
+    ...(options?.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
+  });
 
   const graph = new GraphStore(graphPath, runId, existingGraphEvents);
   const trace = new TraceCollector(tracePath, runId, "v1", existingTraceEvents);
@@ -143,7 +153,12 @@ export async function runV1(
       {
         runId,
         arch: "v1",
-        task: { ...task, sandbox: effectiveSandboxCfg, budget: effectiveBudget },
+        task: {
+          ...task,
+          sandbox: effectiveSandboxCfg,
+          budget: effectiveBudget,
+          capabilities: capBundle.config,
+        },
         modelProfile: {
           profileId: resolvedModel.profileId,
           provider: resolvedModel.model.provider,
@@ -231,6 +246,7 @@ export async function runV1(
           effectiveSandboxCfg.truncation?.enabled ?? DEFAULT_TRUNCATION_CONFIG.enabled,
         truncationMaxLines:
           effectiveSandboxCfg.truncation?.maxLines ?? DEFAULT_TRUNCATION_CONFIG.maxLines,
+        capabilities: capBundle.flags,
       });
     }
 
@@ -303,6 +319,9 @@ export async function runV1(
         trace,
         signal: options?.signal,
         ...(options?.pauseGate ? { pauseGate: options.pauseGate } : {}),
+        ...(capBundle.decideSummaryLines.length > 0
+          ? { capabilityLines: capBundle.decideSummaryLines }
+          : {}),
       });
 
       await trace.emit({
@@ -382,6 +401,10 @@ export async function runV1(
         ...(options?.pauseGate ? { pauseGate: options.pauseGate } : {}),
         ...(options?.hintChannel
           ? { hintChannel: options.hintChannel, onHintsDelivered: persistHints }
+          : {}),
+        ...(capBundle.tools.length > 0 ? { extraTools: capBundle.tools } : {}),
+        ...(capBundle.executePromptSection
+          ? { capabilityPromptSection: capBundle.executePromptSection }
           : {}),
       });
 

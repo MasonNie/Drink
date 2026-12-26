@@ -120,6 +120,19 @@ runs/<run_id>/
 
 ---
 
+## 可选扩展能力（默认全部关闭）
+
+为保持架构对照实验纯净，以下四项扩展能力默认全部关闭（`enabled: false`），不影响基础 V1 / Baseline 行为。支持**项目级默认**（`configs/capabilities.local.json`，可在 Web UI「配置中心 → 能力与知识库」实时调整）与**单任务 / 本次运行覆盖**（`task.capabilities`、启动弹窗复选框或 CLI 参数）：
+
+- **本地知识库（`kb_search` / `kb_read`）**：基于零依赖中英文双语 BM25 的离线 Markdown/文本检索（目录默认 `knowledge/`），按标题切块并返回行号范围供按需切片读取。
+- **模块化 Skills（`read_skill`）**：自动发现 `<skillsDir>/<name>/SKILL.md`（目录默认 `skills/`），Decide 仅在投影中看到精简的一行目录清单，Execute / Baseline 按需读取全文与附件。
+- **WebFetch（`web_fetch`）**：宿主机侧抓取外部 HTTP/HTTPS 文档并转为可读纯文本（内置 SSRF / 私网地址防护、域名黑白名单、逐跳重定向校验，超长内容同样走 `.tool_outputs/` 截断落盘）。
+- **WebSearch（`web_search`）**：宿主机侧检索，支持 `bing_rss`（默认）、`duckduckgo_html`、`github_code`、`custom_json` 四种可切换后端。
+
+CLI 覆盖参数：`--enable-kb`、`--enable-skills`、`--enable-webfetch`、`--enable-websearch`、`--disable-capabilities`（强制全关用于消融对比）。
+
+---
+
 ## 项目结构
 
 ```text
@@ -129,17 +142,21 @@ Drink/
 │   └── design.md            # 阶段一架构设计文档
 ├── docker/
 │   └── Dockerfile.kali      # 瘦身 Kali 沙箱镜像模板（大陆源）
-├── configs/                 # 任务与模型 Profile 示例配置
+├── configs/                 # 任务与模型 Profile 示例配置（capabilities.local.json 已 gitignore）
+├── knowledge/               # 可选离线本地知识库（.md / .txt，默认关闭）
+├── skills/                  # 可选模块化 Skills（<name>/SKILL.md，默认关闭）
 ├── src/
 │   ├── types/               # Config / Graph / Trace / Runtime 类型契约
-│   ├── config/              # 配置加载与 pi-ai 模型 Profile 解析
+│   ├── config/              # 配置加载、能力配置合并与 pi-ai 模型 Profile 解析
+│   ├── capabilities/        # 离线 BM25 KB、Skills 发现、SSRF 防护 WebFetch/WebSearch
 │   ├── graph/               # graph.jsonl 存储、纯归约、签名与 Decide 投影
 │   ├── sandbox/             # Docker 容器执行器与长输出截断落盘
 │   ├── trace/               # 统一 TraceCollector 与 streamFn 包装器
-│   ├── tools/               # bash / submit_fact / query_graph / decide-tools
+│   ├── tools/               # bash / submit_fact / query_graph / decide / kb / skill / web 工具
 │   ├── modes/               # loop-runner / decide / execute / baseline
-│   ├── core/                # outer-loop / budget
+│   ├── core/                # outer-loop / budget / pause / hint
 │   ├── inspect/             # 指标计算与报告格式化
+│   ├── ui/                  # 零依赖本地实时进度与配置控制台
 │   ├── tests/               # 单元测试与 Docker 端到端冒烟测试
 │   └── cli.ts               # CLI 入口
 └── .npmrc                   # 大陆 npm 源配置（腾讯云）

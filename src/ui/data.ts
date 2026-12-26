@@ -7,6 +7,13 @@ import {
   maskSecret,
   type SecretStatusEntry,
 } from "../config/env-store.js";
+import {
+  loadProjectCapabilities,
+  resolveCapabilitiesConfig,
+  toCapabilityFlags,
+} from "../config/capabilities.js";
+import { listKbDocuments } from "../capabilities/kb.js";
+import { listSkills } from "../capabilities/skills.js";
 import { DEFAULT_TRUNCATION_CONFIG } from "../config/loader.js";
 import type { DefaultBudgetTracker, RunBudgetController } from "../core/budget.js";
 import type { OperatorHintRequest, RunHintChannel } from "../core/hint.js";
@@ -15,7 +22,9 @@ import { reduceGraph } from "../graph/store.js";
 import { computeRunMetrics } from "../inspect/metrics.js";
 import type {
   BudgetConfig,
+  CapabilitiesConfig,
   ModelProfile,
+  ResolvedCapabilitiesConfig,
   RunArchitecture,
   TargetSpec,
   TaskConfig,
@@ -77,6 +86,12 @@ export interface UiRunSummary {
   bashCalls: number;
   totalTokens: number;
   cacheHitRate: number | null;
+  capabilities?: {
+    kb: boolean;
+    skills: boolean;
+    webFetch: boolean;
+    webSearch: boolean;
+  };
 }
 
 export interface UiLiveProgress {
@@ -278,6 +293,12 @@ export interface UiConfigsResponse {
   tasks: UiConfigTaskEntry[];
   models: UiConfigModelEntry[];
   secrets: SecretStatusEntry[];
+  capabilities?: {
+    project: CapabilitiesConfig;
+    resolved: ResolvedCapabilitiesConfig;
+    kbDocsCount: number;
+    skillsCount: number;
+  };
 }
 
 export interface BuiltinCatalogProvider {
@@ -657,6 +678,12 @@ export async function listRuns(
         : (snapshot?.task.budget.maxWallTimeSec ?? runStart?.budget.maxWallTimeSec);
     const maxWallTimeSec = rawWall && rawWall > 0 ? rawWall : null;
 
+    const capabilities =
+      runStart?.capabilities ??
+      (snapshot?.task.capabilities
+        ? toCapabilityFlags(resolveCapabilitiesConfig(snapshot.task.capabilities))
+        : undefined);
+
     summaries.push({
       runId,
       arch,
@@ -679,6 +706,7 @@ export async function listRuns(
       bashCalls: metrics.totalBashCalls,
       totalTokens: metrics.totalTokens,
       cacheHitRate: getCacheHitRate(metrics),
+      ...(capabilities !== undefined ? { capabilities } : {}),
     });
   }
 
@@ -988,7 +1016,26 @@ export async function listConfigs(
   ];
 
   const secrets = await listSecretStatuses(absEnvFile, referencedEnvVars);
-  return { configsDir: absConfigsDir, envFile: absEnvFile, templates, tasks, models, secrets };
+  const projectCaps = await loadProjectCapabilities(absConfigsDir);
+  const resolvedCaps = resolveCapabilitiesConfig(undefined, projectCaps);
+  const [kbDocs, skillsList] = await Promise.all([
+    listKbDocuments(resolvedCaps.kb.dir),
+    listSkills(resolvedCaps.skills.dir, resolvedCaps.skills.allowed),
+  ]);
+  return {
+    configsDir: absConfigsDir,
+    envFile: absEnvFile,
+    templates,
+    tasks,
+    models,
+    secrets,
+    capabilities: {
+      project: projectCaps,
+      resolved: resolvedCaps,
+      kbDocsCount: kbDocs.length,
+      skillsCount: skillsList.length,
+    },
+  };
 }
 
 export function getBuiltinModelCatalog(): BuiltinModelCatalog {

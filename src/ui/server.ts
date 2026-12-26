@@ -6,6 +6,27 @@ import { dirname, join, resolve, sep } from "node:path";
 import type { KnownProvider, Message } from "@earendil-works/pi-ai";
 import { builtinModels } from "@earendil-works/pi-ai/providers/all";
 import {
+  deleteKbDocument,
+  listKbDocuments,
+  readKbDocumentRaw,
+  searchKb,
+  writeKbDocument,
+} from "../capabilities/kb.js";
+import {
+  deleteSkill,
+  listSkills,
+  readSkillRaw,
+  saveSkillDocument,
+} from "../capabilities/skills.js";
+import {
+  loadProjectCapabilities,
+  mergeCapabilitiesConfig,
+  PROJECT_CAPABILITIES_FILE,
+  resolveCapabilitiesConfig,
+  saveProjectCapabilities,
+  validateCapabilitiesConfig,
+} from "../config/capabilities.js";
+import {
   isValidEnvVarName,
   loadEnvFileIfUnset,
   loadLocalEnv,
@@ -28,7 +49,7 @@ import {
   type StructuredReportInput,
 } from "../inspect/formatter.js";
 import { runBaseline } from "../modes/baseline.js";
-import type { ModelProfile, RunArchitecture, TaskConfig } from "../types/config.js";
+import type { CapabilitiesConfig, ModelProfile, RunArchitecture, TaskConfig } from "../types/config.js";
 import type { SandboxExecutor } from "../types/runtime.js";
 import type { TraceRunEndEvent, TraceRunStartEvent } from "../types/trace.js";
 import {
@@ -59,6 +80,8 @@ export interface UiServerOptions {
   envFile?: string;
   /** Optional sandbox factory override for testing. */
   createSandbox?: (runId: string, hostWorkspaceDir: string) => Promise<SandboxExecutor>;
+  /** Optional fetch override for testing web_fetch / web_search. */
+  fetchImpl?: typeof fetch;
 }
 
 export interface UiServerHandle {
@@ -89,6 +112,7 @@ interface StartRunRequestBody {
     stepBashBudget?: unknown;
     commandTimeoutSec?: unknown;
     sandboxImage?: unknown;
+    capabilities?: unknown;
   };
 }
 
@@ -436,6 +460,157 @@ export async function startUiServer(opts?: UiServerOptions): Promise<UiServerHan
         return;
       }
 
+      if (pathname === "/api/capabilities" && (method === "GET" || method === "PUT")) {
+        if (method === "GET") {
+          const project = await loadProjectCapabilities(configsDir);
+          const resolved = resolveCapabilitiesConfig(undefined, project);
+          const [kbDocs, skills] = await Promise.all([
+            listKbDocuments(resolved.kb.dir),
+            listSkills(resolved.skills.dir),
+          ]);
+          sendJson(res, 200, {
+            file: PROJECT_CAPABILITIES_FILE,
+            project,
+            resolved,
+            kbDocs,
+            skills,
+          });
+          return;
+        }
+        const rawBody = await readJsonBody(req);
+        const bodyObj =
+          rawBody && typeof rawBody === "object" && "capabilities" in (rawBody as Record<string, unknown>)
+            ? (rawBody as Record<string, unknown>).capabilities
+            : rawBody;
+        let saved: CapabilitiesConfig;
+        try {
+          saved = await saveProjectCapabilities(
+            configsDir,
+            validateCapabilitiesConfig(bodyObj),
+          );
+        } catch (err) {
+          throw new UiHttpError(400, err instanceof Error ? err.message : String(err));
+        }
+        const resolved = resolveCapabilitiesConfig(undefined, saved);
+        const [kbDocs, skills] = await Promise.all([
+          listKbDocuments(resolved.kb.dir),
+          listSkills(resolved.skills.dir),
+        ]);
+        sendJson(res, 200, {
+          saved: true,
+          file: PROJECT_CAPABILITIES_FILE,
+          project: saved,
+          resolved,
+          kbDocs,
+          skills,
+        });
+        return;
+      }
+
+      if (pathname === "/api/kb/search" && method === "GET") {
+        const q = (parsedUrl.searchParams.get("q") ?? "").trim();
+        const rawLimit = parsedUrl.searchParams.get("limit");
+        const project = await loadProjectCapabilities(configsDir);
+        const resolved = resolveCapabilitiesConfig(undefined, project);
+        const limit = rawLimit ? Math.max(1, Math.min(20, Math.floor(Number(rawLimit) || resolved.kb.maxResults))) : resolved.kb.maxResults;
+        const hits = q ? await searchKb(resolved.kb.dir, q, limit) : [];
+        sendJson(res, 200, { dir: resolved.kb.dir, query: q, hits });
+        return;
+      }
+
+      if (pathname === "/api/kb/docs" && (method === "GET" || method === "PUT" || method === "DELETE")) {
+        const project = await loadProjectCapabilities(configsDir);
+        const resolved = resolveCapabilitiesConfig(undefined, project);
+        if (method === "GET") {
+          const docPath = parsedUrl.searchParams.get("path");
+          if (docPath !== null && docPath.trim()) {
+            try {
+              const doc = await readKbDocumentRaw(resolved.kb.dir, docPath);
+              sendJson(res, 200, doc);
+            } catch (err) {
+              const msg = err instanceof Error ? err.message : String(err);
+              throw new UiHttpError(msg.includes("not found") ? 404 : 400, msg);
+            }
+            return;
+          }
+          const docs = await listKbDocuments(resolved.kb.dir);
+          sendJson(res, 200, { dir: resolved.kb.dir, docs });
+          return;
+        }
+        if (method === "PUT") {
+          const body = (await readJsonBody(req)) as { path?: unknown; content?: unknown };
+          if (typeof body.path !== "string" || typeof body.content !== "string") {
+            throw new UiHttpError(400, "path and content strings are required.");
+          }
+          try {
+            const doc = await writeKbDocument(resolved.kb.dir, body.path, body.content);
+            sendJson(res, 200, { saved: true, doc });
+          } catch (err) {
+            throw new UiHttpError(400, err instanceof Error ? err.message : String(err));
+          }
+          return;
+        }
+        const delPath = parsedUrl.searchParams.get("path") ?? "";
+        if (!delPath.trim()) {
+          throw new UiHttpError(400, "path query parameter is required.");
+        }
+        try {
+          await deleteKbDocument(resolved.kb.dir, delPath);
+          sendJson(res, 200, { deleted: true, path: delPath });
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          throw new UiHttpError(msg.includes("not found") ? 404 : 400, msg);
+        }
+        return;
+      }
+
+      if (pathname === "/api/skills" && method === "GET") {
+        const project = await loadProjectCapabilities(configsDir);
+        const resolved = resolveCapabilitiesConfig(undefined, project);
+        const skillName = parsedUrl.searchParams.get("name");
+        if (skillName !== null && skillName.trim()) {
+          try {
+            const skill = await readSkillRaw(resolved.skills.dir, skillName);
+            sendJson(res, 200, skill);
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            throw new UiHttpError(msg.includes("not found") ? 404 : 400, msg);
+          }
+          return;
+        }
+        const skills = await listSkills(resolved.skills.dir);
+        sendJson(res, 200, { dir: resolved.skills.dir, allowed: resolved.skills.allowed, skills });
+        return;
+      }
+
+      const skillMatch = pathname.match(/^\/api\/skills\/([^/]+)$/);
+      if (skillMatch && (method === "PUT" || method === "DELETE")) {
+        const name = decodeURIComponent(skillMatch[1]!);
+        const project = await loadProjectCapabilities(configsDir);
+        const resolved = resolveCapabilitiesConfig(undefined, project);
+        if (method === "PUT") {
+          const body = (await readJsonBody(req)) as { content?: unknown };
+          if (typeof body.content !== "string") {
+            throw new UiHttpError(400, "content string is required.");
+          }
+          try {
+            const skill = await saveSkillDocument(resolved.skills.dir, name, body.content);
+            sendJson(res, 200, { saved: true, skill });
+          } catch (err) {
+            throw new UiHttpError(400, err instanceof Error ? err.message : String(err));
+          }
+          return;
+        }
+        try {
+          await deleteSkill(resolved.skills.dir, name);
+          sendJson(res, 200, { deleted: true, name });
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          throw new UiHttpError(msg.includes("not found") ? 404 : 400, msg);
+        }
+        return;
+      }
+
       const taskCfgMatch = pathname.match(/^\/api\/configs\/tasks\/([^/]+)$/);
       if (taskCfgMatch && (method === "PUT" || method === "DELETE")) {
         const rawFile = decodeURIComponent(taskCfgMatch[1]!);
@@ -758,6 +933,33 @@ export async function startUiServer(opts?: UiServerOptions): Promise<UiServerHan
           }
         }
 
+        // Merge project default capabilities -> task capabilities -> per-run launch overrides
+        let launchCapOverride: CapabilitiesConfig | undefined;
+        if (ov && typeof ov === "object" && ov.capabilities && typeof ov.capabilities === "object") {
+          const rawCapOv = ov.capabilities as Record<string, unknown>;
+          const normalizedOv: CapabilitiesConfig = {};
+          if (typeof rawCapOv.kb === "boolean") normalizedOv.kb = { enabled: rawCapOv.kb };
+          else if (rawCapOv.kb && typeof rawCapOv.kb === "object") normalizedOv.kb = rawCapOv.kb as CapabilitiesConfig["kb"];
+          if (typeof rawCapOv.skills === "boolean") normalizedOv.skills = { enabled: rawCapOv.skills };
+          else if (rawCapOv.skills && typeof rawCapOv.skills === "object") normalizedOv.skills = rawCapOv.skills as CapabilitiesConfig["skills"];
+          if (typeof rawCapOv.webFetch === "boolean") normalizedOv.webFetch = { enabled: rawCapOv.webFetch };
+          else if (rawCapOv.webFetch && typeof rawCapOv.webFetch === "object") normalizedOv.webFetch = rawCapOv.webFetch as CapabilitiesConfig["webFetch"];
+          if (typeof rawCapOv.webSearch === "boolean") normalizedOv.webSearch = { enabled: rawCapOv.webSearch };
+          else if (rawCapOv.webSearch && typeof rawCapOv.webSearch === "object") normalizedOv.webSearch = rawCapOv.webSearch as CapabilitiesConfig["webSearch"];
+          try {
+            launchCapOverride = validateCapabilitiesConfig(normalizedOv);
+          } catch (err) {
+            throw new UiHttpError(400, err instanceof Error ? err.message : String(err));
+          }
+        }
+        const projectCaps = await loadProjectCapabilities(configsDir);
+        const taskForSave = task;
+        const resolvedCaps = resolveCapabilitiesConfig(
+          mergeCapabilitiesConfig(task.capabilities, launchCapOverride),
+          projectCaps,
+        );
+        task = { ...task, capabilities: resolvedCaps };
+
         let resolvedModel;
         try {
           const profile = await loadModelProfile(modelPath);
@@ -799,7 +1001,7 @@ export async function startUiServer(opts?: UiServerOptions): Promise<UiServerHan
 
         let savedTaskFile: string | undefined;
         if (saveTarget) {
-          await writeJsonAtomic(saveTarget.path, task);
+          await writeJsonAtomic(saveTarget.path, taskForSave);
           savedTaskFile = saveTarget.file;
         }
 
@@ -835,6 +1037,7 @@ export async function startUiServer(opts?: UiServerOptions): Promise<UiServerHan
             info.budgetTracker = tracker;
           },
           ...(opts?.createSandbox ? { createSandbox: opts.createSandbox } : {}),
+          ...(opts?.fetchImpl ? { fetchImpl: opts.fetchImpl } : {}),
         };
 
         const taskPromise =
@@ -1194,6 +1397,7 @@ export async function startUiServer(opts?: UiServerOptions): Promise<UiServerHan
             info.budgetTracker = tracker;
           },
           ...(opts?.createSandbox ? { createSandbox: opts.createSandbox } : {}),
+          ...(opts?.fetchImpl ? { fetchImpl: opts.fetchImpl } : {}),
         })
           .catch((err) => {
             info.error = err instanceof Error ? err.message : String(err);

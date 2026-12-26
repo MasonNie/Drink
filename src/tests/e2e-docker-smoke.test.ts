@@ -437,19 +437,25 @@ test("Docker E2E smoke: V1 and bare pi baseline produce aligned trace schema, gr
       Object.keys(baseEnd.metrics).sort(),
       "trace schema keys mismatch for run_end.metrics",
     );
+    const v1IsolationEvent = v1Trace.find(
+      (e) => e.type === "tool_call" && e.toolName === "bash" && e.argsSummary.includes("test ! -e /workspace/graph.jsonl"),
+    );
+    assert.ok(v1IsolationEvent && v1IsolationEvent.type === "tool_call");
+    assert.ok(v1IsolationEvent.argsDetail?.includes("ISOLATION_OK"));
+
     const v1BashKeys = Object.keys(
       v1Trace.find((e) => e.type === "tool_call" && e.toolName === "bash" && !e.truncation?.truncated && !e.repeat) ?? {},
-    ).filter((k) => k !== "stepId").sort();
+    ).filter((k) => k !== "stepId" && k !== "argsDetail").sort();
     const baseBashKeys = Object.keys(
       baseTrace.find((e) => e.type === "tool_call" && e.toolName === "bash" && !e.truncation?.truncated && !e.repeat) ?? {},
-    ).filter((k) => k !== "stepId").sort();
+    ).filter((k) => k !== "stepId" && k !== "argsDetail").sort();
     assert.deepEqual(v1BashKeys, baseBashKeys, "trace schema keys mismatch for non-truncated bash tool_call");
     const v1TruncKeys = Object.keys(
       v1Trace.find((e) => e.type === "tool_call" && e.toolName === "bash" && e.truncation?.truncated && !e.repeat) ?? {},
-    ).filter((k) => k !== "stepId").sort();
+    ).filter((k) => k !== "stepId" && k !== "argsDetail").sort();
     const baseTruncKeys = Object.keys(
       baseTrace.find((e) => e.type === "tool_call" && e.toolName === "bash" && e.truncation?.truncated && !e.repeat) ?? {},
-    ).filter((k) => k !== "stepId").sort();
+    ).filter((k) => k !== "stepId" && k !== "argsDetail").sort();
     assert.deepEqual(v1TruncKeys, baseTruncKeys, "trace schema keys mismatch for truncated bash tool_call");
 
     // Verify CLI inspect and compare output

@@ -227,10 +227,15 @@ export interface StructuredReportInput {
   };
 }
 
-/**
- * Deterministic 0-token Markdown report derived strictly from run artifacts.
- */
-export function buildStructuredMarkdownReport(input: StructuredReportInput): string {
+function buildReportSections(input: StructuredReportInput): {
+  headSection: string;
+  factsSection: string;
+  fullStepsSection: string;
+  compactStepsSection: string;
+  bashHeader: string;
+  bashLines: string[];
+  hintsSection: string;
+} {
   const m = input.metrics;
   const cacheDenom = m.totalInputTokens + m.totalCacheReadTokens;
   const cacheRate = cacheDenom > 0 ? m.totalCacheReadTokens / cacheDenom : null;
@@ -244,7 +249,7 @@ export function buildStructuredMarkdownReport(input: StructuredReportInput): str
       e.type === "tool_call" && e.toolName === "bash",
   );
 
-  const lines: string[] = [
+  const headLines: string[] = [
     `# Drink 运行报告：${input.runId}`,
     "",
     `- 架构：\`${input.arch}\``,
@@ -263,62 +268,64 @@ export function buildStructuredMarkdownReport(input: StructuredReportInput): str
 
   const target = input.target ?? input.graphState?.goal?.target;
   if (target) {
-    lines.push(`- 靶标名称：${target.name}`);
-    lines.push(`- 端点：${target.endpoints.join(", ") || "(无)"}`);
+    headLines.push(`- 靶标名称：${target.name}`);
+    headLines.push(`- 端点：${target.endpoints.join(", ") || "(无)"}`);
     if (target.notes) {
-      lines.push(`- 备注：${target.notes}`);
+      headLines.push(`- 备注：${target.notes}`);
     }
   }
   if (input.sandboxImage) {
-    lines.push(`- 沙箱镜像：\`${input.sandboxImage}\``);
+    headLines.push(`- 沙箱镜像：\`${input.sandboxImage}\``);
   }
 
-  lines.push("", "## 2. 最终结论与支撑证据");
+  headLines.push("", "## 2. 最终结论与支撑证据");
   if (input.stopReason) {
-    lines.push(
+    headLines.push(
       `- 终止原因：\`${input.stopReason}\`${input.outcome ? ` / outcome=\`${input.outcome}\`` : ""}`,
     );
   } else if (input.liveProgress?.isRunning) {
-    lines.push(`- 当前仍在运行：${input.liveProgress.currentPhase}`);
+    headLines.push(`- 当前仍在运行：${input.liveProgress.currentPhase}`);
   }
-  lines.push(`- 摘要：${input.summary || "(暂无摘要)"}`);
+  headLines.push(`- 摘要：${input.summary || "(暂无摘要)"}`);
 
   const supIds = input.supportingFactIds ?? input.graphState?.stop?.supportingFactIds ?? [];
   if (supIds.length > 0) {
-    lines.push(`- 支撑事实 ID：${supIds.map((id) => `\`${id}\``).join(", ")}`);
+    headLines.push(`- 支撑事实 ID：${supIds.map((id) => `\`${id}\``).join(", ")}`);
     if (input.graphState) {
       for (const fid of supIds) {
         const f = input.graphState.facts[fid];
         if (!f) continue;
-        lines.push(`  - **[${f.factId}]** ${f.claim}`);
-        lines.push(`    - condition: ${f.condition}`);
-        lines.push(`    - rawObservation: ${f.rawObservation}`);
+        headLines.push(`  - **[${f.factId}]** ${f.claim}`);
+        headLines.push(`    - condition: ${f.condition}`);
+        headLines.push(`    - rawObservation: ${f.rawObservation}`);
       }
     }
   }
 
-  lines.push("", "## 3. 已验证事实清单（FGS Facts）");
+  const factLines: string[] = ["", "## 3. 已验证事实清单（FGS Facts）"];
   if (!input.graphState || input.graphState.factOrder.length === 0) {
-    lines.push("- (无持久化 Fact 记录)");
+    factLines.push("- (无持久化 Fact 记录)");
   } else {
     for (const fid of input.graphState.factOrder) {
       const f = input.graphState.facts[fid];
       if (!f) continue;
-      lines.push(`### [${f.factId}] ${f.claim}`);
-      lines.push(`- 来源：\`${f.stepId}\`（R${f.outerRound}）`);
-      lines.push(`- condition：${f.condition}`);
-      lines.push(`- rawObservation：${f.rawObservation}`);
-      lines.push(`- untestedVariants：${f.untestedVariants.join(" | ")}`);
+      factLines.push(`### [${f.factId}] ${f.claim}`);
+      factLines.push(`- 来源：\`${f.stepId}\`（R${f.outerRound}）`);
+      factLines.push(`- condition：${f.condition}`);
+      factLines.push(`- rawObservation：${f.rawObservation}`);
+      factLines.push(`- untestedVariants：${f.untestedVariants.join(" | ")}`);
       if (f.evidenceRefs && f.evidenceRefs.length > 0) {
-        lines.push(`- evidenceRefs：${f.evidenceRefs.map((r) => `\`${r}\``).join(", ")}`);
+        factLines.push(`- evidenceRefs：${f.evidenceRefs.map((r) => `\`${r}\``).join(", ")}`);
       }
-      lines.push("");
+      factLines.push("");
     }
   }
 
-  lines.push("", "## 4. 探索步骤回顾（Steps）");
+  const fullStepLines: string[] = ["", "## 4. 探索步骤回顾（Steps）"];
+  const compactStepLines: string[] = ["", "## 4. 探索步骤回顾（Steps，精简视图）"];
   if (!input.graphState || input.graphState.stepOrder.length === 0) {
-    lines.push("- (无 Step 记录)");
+    fullStepLines.push("- (无 Step 记录)");
+    compactStepLines.push("- (无 Step 记录)");
   } else {
     for (const sid of input.graphState.stepOrder) {
       const s = input.graphState.steps[sid];
@@ -331,28 +338,34 @@ export function buildStructuredMarkdownReport(input: StructuredReportInput): str
         if (a.timedOut) timeouts += 1;
         if (a.repeat) repeats += 1;
       }
-      lines.push(`### [${s.stepId}] R${s.outerRound} · \`${s.status}\``);
-      lines.push(`- objective：${s.objective}`);
-      lines.push(`- hypothesis：${s.hypothesis}`);
-      lines.push(
+      fullStepLines.push(`### [${s.stepId}] R${s.outerRound} · \`${s.status}\``);
+      fullStepLines.push(`- objective：${s.objective}`);
+      fullStepLines.push(`- hypothesis：${s.hypothesis}`);
+      fullStepLines.push(
         `- basedOnFactIds：${s.basedOnFactIds.length > 0 ? s.basedOnFactIds.join(", ") : "none"}`,
       );
       if (s.factIds.length > 0) {
-        lines.push(`- 产出 Facts：${s.factIds.join(", ")}`);
+        fullStepLines.push(`- 产出 Facts：${s.factIds.join(", ")}`);
       }
-      lines.push(
+      fullStepLines.push(
         `- attempts：${s.attempts.length}（耗时=${formatDuration(bashMs)}, timeout=${timeouts}, repeat=${repeats}）`,
       );
       if (s.summary) {
-        lines.push(`- summary：${s.summary}`);
+        fullStepLines.push(`- summary：${s.summary}`);
       }
-      lines.push("");
+      fullStepLines.push("");
+
+      const objOneLine = s.objective.replace(/\s+/g, " ").trim().slice(0, 120);
+      compactStepLines.push(
+        `- [${s.stepId}] R${s.outerRound} ${s.status} | facts=[${s.factIds.join(",") || "none"}] | attempts=${s.attempts.length} | ${objOneLine}`,
+      );
     }
   }
 
-  lines.push("", "## 5. 关键执行时间线（Bash Actions）");
+  const bashHeader = "\n## 5. 关键执行时间线（Bash Actions）";
+  const bashLines: string[] = [];
   if (bashEvents.length === 0) {
-    lines.push("- (无 bash 调用记录)");
+    bashLines.push("- (无 bash 调用记录)");
   } else {
     bashEvents.forEach((e, idx) => {
       const stepTag = e.stepId ? `${e.stepId} ` : "";
@@ -365,58 +378,165 @@ export function buildStructuredMarkdownReport(input: StructuredReportInput): str
         ? ` | truncated${e.truncation.outputRef ? ` (${e.truncation.outputRef})` : ""}`
         : "";
       const repTag = e.repeat ? " | repeat" : "";
-      lines.push(
+      bashLines.push(
         `- #${idx + 1} [${stepTag}t=${e.turnIndex} | ${exitTag} | ${formatDuration(e.durationMs)}${truncTag}${repTag}] \`${e.argsSummary}\``,
       );
     });
   }
 
+  const hintLines: string[] = [];
   if (hintEvents.length > 0) {
-    lines.push("", "## 6. 人工介入记录（Operator Hints）");
+    hintLines.push("", "## 6. 人工介入记录（Operator Hints）");
     for (const h of hintEvents) {
       const stepTag = h.stepId ? `, step=${h.stepId}` : "";
       const replanTag = h.replanNow ? ", replan=true" : "";
-      lines.push(
+      hintLines.push(
         `- [${h.hintId}] (mode=${h.mode}, via=${h.deliveredVia}${stepTag}${replanTag}) ${h.text}`,
       );
     }
   }
 
-  return lines.join("\n").replace(/\n{3,}/g, "\n\n").trimEnd() + "\n";
+  return {
+    headSection: headLines.join("\n"),
+    factsSection: factLines.join("\n"),
+    fullStepsSection: fullStepLines.join("\n"),
+    compactStepsSection: compactStepLines.join("\n"),
+    bashHeader,
+    bashLines,
+    hintsSection: hintLines.join("\n"),
+  };
+}
+
+function normalizeMd(raw: string): string {
+  return raw.replace(/\n{3,}/g, "\n\n").trimEnd() + "\n";
+}
+
+function trimBashTimelineLines(lines: readonly string[], budgetChars: number): string[] {
+  if (budgetChars <= 0 || lines.length === 0) return [];
+  const fullJoined = lines.join("\n");
+  if (fullJoined.length <= budgetChars) return [...lines];
+  if (lines.length <= 2) {
+    return lines.map((l) => (l.length > budgetChars ? `${l.slice(0, Math.max(0, budgetChars - 3))}...` : l));
+  }
+
+  const markerReserve = 64;
+  const avail = Math.max(0, budgetChars - markerReserve);
+  const headBudget = Math.floor(avail * 0.35);
+  const tailBudget = avail - headBudget;
+
+  const headPicked: string[] = [];
+  let headUsed = 0;
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i]!;
+    const cost = line.length + (headPicked.length > 0 ? 1 : 0);
+    if (headUsed + cost > headBudget) break;
+    headPicked.push(line);
+    headUsed += cost;
+  }
+
+  const tailPicked: string[] = [];
+  let tailUsed = 0;
+  for (let i = lines.length - 1; i >= headPicked.length; i -= 1) {
+    const line = lines[i]!;
+    const cost = line.length + (tailPicked.length > 0 ? 1 : 0);
+    if (tailUsed + cost > tailBudget) break;
+    tailPicked.push(line);
+    tailUsed += cost;
+  }
+  tailPicked.reverse();
+
+  const omitted = lines.length - headPicked.length - tailPicked.length;
+  if (omitted <= 0) return [...lines];
+  const marker = `- ... (已省略中间 ${omitted} 条 bash 记录，完整时间线见导出报告)`;
+  return [...headPicked, marker, ...tailPicked];
+}
+
+/**
+ * Deterministic 0-token Markdown report derived strictly from run artifacts.
+ */
+export function buildStructuredMarkdownReport(input: StructuredReportInput): string {
+  const s = buildReportSections(input);
+  const parts = [
+    s.headSection,
+    s.factsSection,
+    s.fullStepsSection,
+    `${s.bashHeader}\n${s.bashLines.join("\n")}`,
+  ];
+  if (s.hintsSection) parts.push(s.hintsSection);
+  return normalizeMd(parts.join("\n"));
 }
 
 /**
  * Compact read-only Markdown context fed to the sidecar Q&A assistant.
- * Preserves live progress header, Goal/Facts (head), and most recent actions (tail).
+ * Preserves live progress header, Goal/Conclusions, ALL Facts, and Operator Hints first;
+ * trims Bash Action Timeline and compacts Steps before ever falling back to head+tail slicing.
  */
 export function buildSidecarContextMarkdown(
   input: StructuredReportInput,
-  maxChars = 24_000,
+  maxChars = 40_000,
 ): string {
-  const headerLines: string[] = [];
+  const liveLines: string[] = [];
   if (input.liveProgress?.isRunning) {
     const lp = input.liveProgress;
-    headerLines.push(
+    liveLines.push(
       "## 实时运行状态",
       `- 阶段：${lp.currentPhase}${lp.isPaused ? "（已暂停）" : ""}`,
       `- 墙钟进度：${lp.elapsedSec}s${lp.maxWallTimeSec ? ` / ${lp.maxWallTimeSec}s` : ""}`,
     );
     if (lp.currentStepId) {
-      headerLines.push(
+      liveLines.push(
         `- 当前步骤：\`${lp.currentStepId}\`（bash ${lp.currentStepBashCalls}${lp.stepBashBudget ? `/${lp.stepBashBudget}` : ""}）`,
       );
     }
     if (lp.pendingHints && lp.pendingHints.length > 0) {
-      headerLines.push(
+      liveLines.push(
         `- 待投递 Hints：${lp.pendingHints.map((h) => `[${h.hintId}${h.replanNow ? "/replan" : ""}] ${h.text}`).join(" | ")}`,
       );
     }
-    headerLines.push("");
+    liveLines.push("");
   }
 
-  const full = `${headerLines.join("\n")}${buildStructuredMarkdownReport(input)}`;
+  const livePrefix = liveLines.join("\n");
+  const s = buildReportSections(input);
+
+  const assemble = (stepsText: string, bashLines: readonly string[]): string => {
+    const parts = [
+      `${livePrefix}${s.headSection}`,
+      s.factsSection,
+      stepsText,
+      bashLines.length > 0
+        ? `${s.bashHeader}\n${bashLines.join("\n")}`
+        : `${s.bashHeader}\n- (时间线已省略以完整保留 Facts 与 Hints，完整内容见导出报告)`,
+    ];
+    if (s.hintsSection) parts.push(s.hintsSection);
+    return normalizeMd(parts.join("\n"));
+  };
+
+  // Attempt 1: full report
+  const full = assemble(s.fullStepsSection, s.bashLines);
   if (full.length <= maxChars) return full;
+
+  // Attempt 2: full Steps + trimmed Bash timeline (keeps ALL Facts + ALL Hints)
+  const fixedFullSteps = assemble(s.fullStepsSection, []);
+  if (fixedFullSteps.length < maxChars) {
+    const bashBudget = maxChars - fixedFullSteps.length;
+    const trimmedBash = trimBashTimelineLines(s.bashLines, bashBudget);
+    const candidate = assemble(s.fullStepsSection, trimmedBash);
+    if (candidate.length <= maxChars) return candidate;
+  }
+
+  // Attempt 3: compact 1-line Steps + trimmed Bash timeline (keeps ALL Facts + ALL Hints)
+  const fixedCompactSteps = assemble(s.compactStepsSection, []);
+  if (fixedCompactSteps.length <= maxChars) {
+    const bashBudget = maxChars - fixedCompactSteps.length;
+    const trimmedBash = trimBashTimelineLines(s.bashLines, bashBudget);
+    const candidate = assemble(s.compactStepsSection, trimmedBash);
+    if (candidate.length <= maxChars) return candidate;
+    return fixedCompactSteps;
+  }
+
+  // Attempt 4: fallback only when Priority 1 + compact Steps itself exceeds maxChars
   const headLen = Math.floor(maxChars * 0.65);
   const tailLen = Math.floor(maxChars * 0.3);
-  return `${full.slice(0, headLen)}\n... [context truncated for brevity] ...\n${full.slice(full.length - tailLen)}`;
+  return `${fixedCompactSteps.slice(0, headLen)}\n... [context truncated for brevity] ...\n${fixedCompactSteps.slice(fixedCompactSteps.length - tailLen)}`;
 }

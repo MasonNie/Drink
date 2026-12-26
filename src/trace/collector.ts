@@ -61,6 +61,13 @@ function measureMessageChars(msg: Message): number {
   return 0;
 }
 
+const MAX_ARGS_DETAIL_CHARS = 16_384;
+
+function capDetailText(text: string): string {
+  if (text.length <= MAX_ARGS_DETAIL_CHARS) return text;
+  return `${text.slice(0, MAX_ARGS_DETAIL_CHARS)}\n... [truncated ${text.length - MAX_ARGS_DETAIL_CHARS} chars]`;
+}
+
 function summarizeArgs(toolName: string, args: unknown): string {
   if (toolName === "bash" && args && typeof args === "object" && "command" in args) {
     return commandPreview(String((args as { command: unknown }).command), 120);
@@ -69,6 +76,21 @@ function summarizeArgs(toolName: string, args: unknown): string {
     return commandPreview(JSON.stringify(args ?? {}), 120);
   } catch {
     return "[unserializable args]";
+  }
+}
+
+function formatArgsDetail(toolName: string, args: unknown, argsSummary: string): string | undefined {
+  if (toolName === "bash" && args && typeof args === "object" && "command" in args) {
+    const raw = String((args as { command: unknown }).command);
+    if (raw === argsSummary) return undefined;
+    return capDetailText(raw);
+  }
+  try {
+    const compact = JSON.stringify(args ?? {});
+    if (compact === argsSummary && compact.length <= 120) return undefined;
+    return capDetailText(JSON.stringify(args ?? {}, null, 2));
+  } catch {
+    return undefined;
   }
 }
 
@@ -299,6 +321,9 @@ export class TraceCollector implements TraceSink {
       }
     }
 
+    const argsSummary = summarizeArgs(event.toolName, rawArgs);
+    const argsDetail = formatArgsDetail(event.toolName, rawArgs, argsSummary);
+
     const eventBody: TraceEventInput = {
       type: "tool_call",
       mode: ctx.mode,
@@ -307,7 +332,8 @@ export class TraceCollector implements TraceSink {
       turnIndex: ctx.turnIndex,
       toolCallId: event.toolCallId,
       toolName: event.toolName,
-      argsSummary: summarizeArgs(event.toolName, rawArgs),
+      argsSummary,
+      ...(argsDetail !== undefined ? { argsDetail } : {}),
       isError: event.isError,
       durationMs: event.durationMs ?? 0,
       ...(actionSignature !== undefined ? { actionSignature } : {}),

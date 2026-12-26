@@ -10,6 +10,7 @@ import { prepareRunDir } from "../core/run-dir.js";
 import { computeRunMetrics } from "../inspect/metrics.js";
 import { DEFAULT_TRUNCATION_CONFIG } from "../config/loader.js";
 import { DockerSandboxExecutor } from "../sandbox/docker.js";
+import { prepareCapabilityBundle } from "../capabilities/runtime.js";
 import { createBashTool } from "../tools/bash.js";
 import { TraceCollector } from "../trace/collector.js";
 import { runSinglePhaseLoop } from "./loop-runner.js";
@@ -63,6 +64,8 @@ export interface RunBaselineOptions {
   onBudgetReady?: (budget: DefaultBudgetTracker) => void;
   /** Optional sandbox factory override for testing. */
   createSandbox?: (runId: string, hostWorkspaceDir: string) => Promise<SandboxExecutor>;
+  /** Optional fetch override for testing web_fetch / web_search. */
+  fetchImpl?: typeof fetch;
 }
 
 /**
@@ -88,13 +91,20 @@ export async function runBaseline(
       ? { ...task.sandbox, keepContainer: options.keepContainer }
       : task.sandbox;
 
+  const capBundle = await prepareCapabilityBundle(task.capabilities, {
+    hostWorkspaceDir: workspaceDir,
+    containerWorkspaceDir: "/workspace",
+    ...(effectiveSandboxCfg.truncation ? { truncation: effectiveSandboxCfg.truncation } : {}),
+    ...(options?.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
+  });
+
   await writeFile(
     join(runDir, "task.snapshot.json"),
     JSON.stringify(
       {
         runId,
         arch: "baseline",
-        task: { ...task, sandbox: effectiveSandboxCfg },
+        task: { ...task, sandbox: effectiveSandboxCfg, capabilities: capBundle.config },
         modelProfile: {
           profileId: resolvedModel.profileId,
           provider: resolvedModel.model.provider,
@@ -155,6 +165,7 @@ export async function runBaseline(
         effectiveSandboxCfg.truncation?.enabled ?? DEFAULT_TRUNCATION_CONFIG.enabled,
       truncationMaxLines:
         effectiveSandboxCfg.truncation?.maxLines ?? DEFAULT_TRUNCATION_CONFIG.maxLines,
+      capabilities: capBundle.flags,
     });
 
     const bashTool = createBashTool({
@@ -170,9 +181,11 @@ export async function runBaseline(
     const loopRes = await runSinglePhaseLoop({
       mode: "baseline",
       outerRound: 0,
-      systemPrompt: BASELINE_SYSTEM_PROMPT,
+      systemPrompt: capBundle.executePromptSection
+        ? `${BASELINE_SYSTEM_PROMPT}\n${capBundle.executePromptSection}`
+        : BASELINE_SYSTEM_PROMPT,
       userPrompt: buildBaselineUserPrompt(task),
-      tools: [bashTool],
+      tools: [bashTool, ...capBundle.tools],
       maxTurns: maxBaselineTurns,
       resolvedModel,
       budget,

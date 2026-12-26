@@ -815,6 +815,7 @@ export function renderUiHtml(): string {
     flex: 1;
     min-height: 0;
     overflow-y: auto;
+    overflow-x: hidden;
     padding: 10px;
     display: flex;
     flex-direction: column;
@@ -829,6 +830,8 @@ export function renderUiHtml(): string {
     display: flex;
     flex-direction: column;
     gap: 4px;
+    min-width: 0;
+    flex-shrink: 0;
   }
   .stream-item.boundary {
     background: rgba(163, 113, 247, 0.08);
@@ -852,11 +855,31 @@ export function renderUiHtml(): string {
     color: var(--text);
     white-space: pre-wrap;
     word-break: break-word;
+    overflow-wrap: anywhere;
+    min-width: 0;
+  }
+  .stream-cmd.expanded {
+    max-height: 360px;
+    overflow-y: auto;
+    background: var(--bg-elev);
+    padding: 6px 8px;
+    border-radius: 4px;
+    border: 1px solid var(--border);
   }
   .stream-note {
     font-size: 11px;
     color: var(--text-muted);
+    white-space: pre-wrap;
     word-break: break-word;
+    overflow-wrap: anywhere;
+    min-width: 0;
+  }
+  .stream-actions {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+    margin-top: 2px;
   }
   .badge.hint {
     color: #58d1ff;
@@ -1439,6 +1462,15 @@ export function renderUiHtml(): string {
             <input id="cfgCmdTimeout" type="number" min="1" step="1" />
           </div>
           <div class="field full">
+            <label>扩展能力（默认继承项目/任务配置，可按本次运行覆盖）</label>
+            <div style="display:flex;gap:14px;flex-wrap:wrap;padding:6px 10px;border:1px solid var(--border);border-radius:6px;background:var(--bg);">
+              <label class="checkbox-line"><input id="cfgCapKb" type="checkbox" /> 本地知识库 (KB)</label>
+              <label class="checkbox-line"><input id="cfgCapSkills" type="checkbox" /> Skills</label>
+              <label class="checkbox-line"><input id="cfgCapWebFetch" type="checkbox" /> WebFetch</label>
+              <label class="checkbox-line"><input id="cfgCapWebSearch" type="checkbox" /> WebSearch</label>
+            </div>
+          </div>
+          <div class="field full">
             <label for="cfgRunId">Run ID（可选，留空自动按任务 ID 生成）</label>
             <input id="cfgRunId" type="text" placeholder="留空自动生成唯一 Run ID" />
           </div>
@@ -1511,6 +1543,9 @@ export function renderUiHtml(): string {
     selectedNodeId: null,
     streamFilter: 'all',
     autoScroll: true,
+    expandedStreamKeys: {},
+    streamTextCache: {},
+    suppressAutoScrollOnce: false,
     configs: { configsDir: '', envFile: '', templates: [], tasks: [], models: [], secrets: [] },
     builtinCatalog: { providers: [] },
     mainView: 'runs',
@@ -1536,6 +1571,15 @@ export function renderUiHtml(): string {
     reportRunId: null,
     reportFilename: 'report.md',
     reportMarkdown: '',
+    capData: null,
+    selectedKbPath: null,
+    kbDraftNew: false,
+    kbDraftContent: '',
+    kbSearchQuery: '',
+    kbSearchHits: null,
+    selectedSkillName: null,
+    skillDraftNew: false,
+    skillDraftContent: '',
     lastRunsSig: '',
     lastDetailSig: '',
     detailTimer: null,
@@ -1621,6 +1665,10 @@ export function renderUiHtml(): string {
     var gLen = d.graphEvents ? d.graphEvents.length : 0;
     var tLen = d.traceEvents ? d.traceEvents.length : 0;
     var cLen = d.chatMessages ? d.chatMessages.length : 0;
+    var expPrefix = (d.runId || '') + ':';
+    var expKeys = Object.keys(state.expandedStreamKeys || {}).filter(function (k) {
+      return state.expandedStreamKeys[k] && k.indexOf(expPrefix) === 0;
+    }).sort().join(',');
     return [
       d.runId, d.status, lp.currentPhase, lp.elapsedSec, lp.maxWallTimeSec == null ? 'inf' : lp.maxWallTimeSec, lp.currentStepBashCalls,
       lp.isPaused ? '1' : '0', lp.pauseWaiting ? '1' : '0',
@@ -1630,7 +1678,7 @@ export function renderUiHtml(): string {
       state.chatLoadingRunId === d.runId ? '1' : '0',
       state.chatError && state.chatError.runId === d.runId ? state.chatError.text : '',
       d.metrics ? d.metrics.totalTokens : 0,
-      state.activeTab, state.rightTab || '', String(state.dagZoom), state.selectedNodeId || '', state.streamFilter
+      state.activeTab, state.rightTab || '', String(state.dagZoom), state.selectedNodeId || '', state.streamFilter, expKeys
     ].join('|');
   }
 
@@ -2572,7 +2620,116 @@ export function renderUiHtml(): string {
     return html;
   }
 
+  function resolveStreamToolFullText(e, detail) {
+    if (typeof e.argsDetail === 'string' && e.argsDetail.length > 0) {
+      return e.argsDetail;
+    }
+    var summary = String(e.argsSummary == null ? '' : e.argsSummary);
+    var gs = detail && detail.graphState;
+    if (gs && summary.length >= 3 && summary.slice(-3) === '...') {
+      if (e.toolName === 'plan_step' && gs.stepOrder && gs.steps) {
+        for (var si = 0; si < gs.stepOrder.length; si++) {
+          var stepObj = gs.steps[gs.stepOrder[si]];
+          if (stepObj && stepObj.outerRound === e.outerRound) {
+            return JSON.stringify({
+              objective: stepObj.objective,
+              hypothesis: stepObj.hypothesis,
+              basedOnFactIds: stepObj.basedOnFactIds || []
+            }, null, 2);
+          }
+        }
+      } else if (e.toolName === 'stop_task' && gs.stop) {
+        var st = gs.stop;
+        return JSON.stringify({
+          outcome: st.outcome,
+          summary: st.summary,
+          supportingFactIds: st.supportingFactIds || []
+        }, null, 2);
+      } else if (e.toolName === 'submit_fact' && e.factValidation && e.factValidation.accepted && e.stepId && gs.steps && gs.facts) {
+        var ownerStep = gs.steps[e.stepId];
+        var fids = (ownerStep && ownerStep.factIds) || [];
+        var matchedFact = null;
+        if (fids.length === 1) {
+          matchedFact = gs.facts[fids[0]];
+        } else if (fids.length > 1) {
+          var claimMatch = summary.match(/"claim"\s*:\s*"([^"]{1,60})/);
+          var prefix = claimMatch ? claimMatch[1] : '';
+          for (var fi = 0; fi < fids.length; fi++) {
+            var cand = gs.facts[fids[fi]];
+            if (cand && prefix && String(cand.claim || '').indexOf(prefix) === 0) {
+              matchedFact = cand;
+              break;
+            }
+          }
+          if (!matchedFact) matchedFact = gs.facts[fids[0]];
+        }
+        if (matchedFact) {
+          return JSON.stringify({
+            claim: matchedFact.claim,
+            condition: matchedFact.condition,
+            rawObservation: matchedFact.rawObservation,
+            untestedVariants: matchedFact.untestedVariants || [],
+            evidenceRefs: matchedFact.evidenceRefs || []
+          }, null, 2);
+        }
+      }
+    }
+    return summary;
+  }
+
+  function renderStreamTextBlock(detail, itemKey, fullText, modalTitle, modalMeta, opts) {
+    var text = String(fullText == null ? '' : fullText);
+    var options = opts || {};
+    var extraHtml = options.extraHtml || '';
+    var isErrStyle = options.noteStyle === 'error';
+    state.streamTextCache[itemKey] = {
+      title: modalTitle || itemKey,
+      meta: modalMeta || '',
+      text: text
+    };
+    var tooltip = text.length > 4000
+      ? (text.slice(0, 4000) + '\n... (共 ' + text.length + ' 字符，点击“展开全部”或“弹窗查看”查看完整内容)')
+      : text;
+    var lines = text.split('\n');
+    var isLong = text.length > 260 || lines.length > 4;
+    var baseCls = isErrStyle ? 'stream-note' : 'stream-cmd';
+    var colorStyle = isErrStyle ? 'color:#ff7b72;' : '';
+    var out = '';
+    if (!isLong) {
+      out += '<div class="' + baseCls + '"' + (colorStyle ? ' style="' + colorStyle + '"' : '') + ' title="' + escHtml(tooltip) + '">' + escHtml(text) + '</div>';
+      if (extraHtml) {
+        out += '<div class="stream-actions">' + extraHtml + '</div>';
+      }
+      return out;
+    }
+    var stateKey = (detail.runId || '') + ':' + itemKey;
+    var expanded = Boolean(state.expandedStreamKeys && state.expandedStreamKeys[stateKey]);
+    if (expanded) {
+      var expCls = 'stream-cmd expanded';
+      var expStyle = isErrStyle ? ' style="color:#ff7b72;"' : '';
+      out += '<div class="' + expCls + '"' + expStyle + ' title="' + escHtml(tooltip) + '">' + escHtml(text) + '</div>';
+      out += '<div class="stream-actions">';
+      out += '<button type="button" class="btn-link" data-toggle-stream-key="' + escHtml(stateKey) + '">收起</button>';
+      out += '<button type="button" class="btn-link" data-modal-stream-key="' + escHtml(itemKey) + '">弹窗查看</button>';
+      out += extraHtml;
+      out += '</div>';
+    } else {
+      var preview = lines.slice(0, 4).join('\n');
+      if (preview.length > 260) preview = preview.slice(0, 260);
+      preview += '…';
+      var sizeHint = text.length + ' 字符' + (lines.length > 1 ? (', ' + lines.length + ' 行') : '');
+      out += '<div class="' + baseCls + ' collapsed"' + (colorStyle ? ' style="' + colorStyle + '"' : '') + ' title="' + escHtml(tooltip) + '">' + escHtml(preview) + '</div>';
+      out += '<div class="stream-actions">';
+      out += '<button type="button" class="btn-link" data-toggle-stream-key="' + escHtml(stateKey) + '">展开全部 (' + escHtml(sizeHint) + ')</button>';
+      out += '<button type="button" class="btn-link" data-modal-stream-key="' + escHtml(itemKey) + '">弹窗查看</button>';
+      out += extraHtml;
+      out += '</div>';
+    }
+    return out;
+  }
+
   function renderStream(detail) {
+    state.streamTextCache = {};
     var events = detail.traceEvents || [];
     var filter = state.streamFilter;
     var items = [];
@@ -2583,6 +2740,7 @@ export function renderUiHtml(): string {
       if (filter === 'fact' && !(ev.type === 'tool_call' && ev.toolName === 'submit_fact')) continue;
       if (filter === 'llm' && ev.type !== 'llm_call') continue;
       if (filter === 'hint' && ev.type !== 'operator_hint') continue;
+      if (filter === 'cap' && !(ev.type === 'tool_call' && (ev.toolName === 'kb_search' || ev.toolName === 'kb_read' || ev.toolName === 'read_skill' || ev.toolName === 'web_fetch' || ev.toolName === 'web_search'))) continue;
       items.push(ev);
     }
     if (!items.length) {
@@ -2591,14 +2749,21 @@ export function renderUiHtml(): string {
     var html = '';
     for (var j = 0; j < items.length; j++) {
       var e = items[j];
+      var evKey = e.seq != null ? String(e.seq) : String(j);
       if (e.type === 'run_resumed') {
-        html += '<div class="stream-item boundary"><div class="stream-top"><span class="badge running">run_resumed</span><span>' + (e.unlimited ? '不限时续跑' : ('+' + fmtSec(e.addedWallTimeSec) + ' 续跑')) + '</span></div></div>';
+        html += '<div class="stream-item boundary"><div class="stream-top"><span class="badge running">run_resumed</span><span>' + (e.unlimited ? '不限时续跑' : ('+' + fmtSec(e.addedWallTimeSec) + ' 续跑')) + '</span></div>';
+        if (e.note) {
+          html += '<div class="stream-note" title="' + escHtml(e.note) + '">' + escHtml(e.note) + '</div>';
+        }
+        html += '</div>';
       } else if (e.type === 'operator_hint') {
         var hMode = e.deliveredVia === 'execute_replan'
           ? '切回 Decide 重规划'
           : (e.deliveredVia === 'execute_steering' ? 'Execute 注入' : (e.deliveredVia === 'decide_projection' ? 'Decide 投影' : 'Baseline 注入'));
-        html += '<div class="stream-item hint-item"><div class="stream-top"><span class="badge hint">Hint · ' + escHtml(e.hintId) + '</span><span class="badge">' + escHtml(hMode) + '</span>' + (e.replanNow ? '<span class="badge warn">重规划</span>' : '') + '<span>' + (e.stepId ? escHtml(e.stepId) + ' ' : '') + (e.outerRound > 0 ? 'R' + e.outerRound : '') + '</span></div>';
-        html += '<div class="stream-cmd">' + escHtml(e.text) + '</div></div>';
+        var hintLoc = (e.stepId ? e.stepId + ' ' : '') + (e.outerRound > 0 ? 'R' + e.outerRound : '');
+        html += '<div class="stream-item hint-item"><div class="stream-top"><span class="badge hint">Hint · ' + escHtml(e.hintId) + '</span><span class="badge">' + escHtml(hMode) + '</span>' + (e.replanNow ? '<span class="badge warn">重规划</span>' : '') + '<span>' + escHtml(hintLoc) + '</span></div>';
+        html += renderStreamTextBlock(detail, 'hint-' + evKey, e.text, 'Hint · ' + e.hintId, hMode + (hintLoc ? ' · ' + hintLoc : ''));
+        html += '</div>';
       } else if (e.type === 'round_boundary') {
         html += '<div class="stream-item boundary"><div class="stream-top"><span class="badge decide">' + escHtml(e.phase) + '</span><span>R' + e.outerRound + (e.stepId ? ' · ' + escHtml(e.stepId) : '') + '</span><span>cumTokens=' + fmtNum(e.cumulativeTotalTokens) + '</span></div>';
         if (e.recordedFactIds && e.recordedFactIds.length) {
@@ -2608,23 +2773,29 @@ export function renderUiHtml(): string {
       } else if (e.type === 'llm_call') {
         var modeCls = e.mode === 'decide' ? 'decide' : (e.mode === 'execute' ? 'execute' : 'baseline');
         var u = e.usage || {};
+        var llmLoc = (e.stepId ? e.stepId + ' ' : '') + (e.outerRound > 0 ? 'R' + e.outerRound + ' ' : '') + 't=' + e.turnIndex;
         html += '<div class="stream-item' + (e.response.stopReason === 'error' ? ' err-item' : '') + '">';
         html += '<div class="stream-top">';
         html += '<span class="badge ' + modeCls + '">' + escHtml(e.mode) + '</span>';
-        html += '<span>' + (e.stepId ? escHtml(e.stepId) + ' ' : '') + (e.outerRound > 0 ? 'R' + e.outerRound + ' ' : '') + 't=' + e.turnIndex + '</span>';
+        html += '<span>' + escHtml(llmLoc) + '</span>';
         html += '<span>' + fmtDur(e.latencyMs) + '</span>';
         html += '<span>in=' + fmtNum(u.input) + ' cache=' + fmtNum(u.cacheRead) + ' out=' + fmtNum(u.output) + '</span>';
         if (e.response.thinkingChars > 0) html += '<span>think=' + fmtNum(e.response.thinkingChars) + 'c</span>';
         html += '</div>';
         var toolList = (e.response.toolCallNames || []).join(', ') || '(text only)';
-        html += '<div class="stream-note">stop=' + escHtml(e.response.stopReason) + ' · calls: ' + escHtml(toolList) + (e.response.errorMessage ? ' · err: ' + escHtml(e.response.errorMessage) : '') + '</div>';
+        html += '<div class="stream-note">stop=' + escHtml(e.response.stopReason) + ' · calls: ' + escHtml(toolList) + '</div>';
+        if (e.response.errorMessage) {
+          html += renderStreamTextBlock(detail, 'llmerr-' + evKey, e.response.errorMessage, 'LLM Error · ' + e.mode, llmLoc, { noteStyle: 'error' });
+        }
         html += '</div>';
       } else if (e.type === 'tool_call') {
         var isErr = e.isError;
+        var toolLoc = (e.stepId ? e.stepId + ' ' : '') + 't=' + e.turnIndex;
+        var isCapTool = e.toolName === 'kb_search' || e.toolName === 'kb_read' || e.toolName === 'read_skill' || e.toolName === 'web_fetch' || e.toolName === 'web_search';
         html += '<div class="stream-item' + (isErr ? ' err-item' : '') + '">';
         html += '<div class="stream-top">';
-        html += '<span class="badge ' + (e.toolName === 'submit_fact' ? (e.factValidation && e.factValidation.accepted ? 'ok' : 'err') : (e.mode === 'decide' ? 'decide' : 'execute')) + '">' + escHtml(e.toolName) + '</span>';
-        html += '<span>' + (e.stepId ? escHtml(e.stepId) + ' ' : '') + 't=' + e.turnIndex + '</span>';
+        html += '<span class="badge ' + (e.toolName === 'submit_fact' ? (e.factValidation && e.factValidation.accepted ? 'ok' : 'err') : (isCapTool ? 'hint' : (e.mode === 'decide' ? 'decide' : 'execute'))) + '">' + escHtml(e.toolName) + '</span>';
+        html += '<span>' + escHtml(toolLoc) + '</span>';
         if (e.toolName === 'bash') {
           if (e.isError) html += '<span class="badge err">BLOCKED</span>';
           else if (e.timedOut) html += '<span class="badge warn">TIMEOUT</span>';
@@ -2636,12 +2807,13 @@ export function renderUiHtml(): string {
         }
         html += '<span>' + fmtDur(e.durationMs) + '</span>';
         html += '</div>';
-        html += '<div class="stream-cmd">' + escHtml(e.argsSummary) + '</div>';
+        var fullToolText = resolveStreamToolFullText(e, detail);
+        var extraBtn = (e.truncation && e.truncation.outputRef)
+          ? '<button type="button" class="btn-link" data-output-ref="' + escHtml(e.truncation.outputRef) + '">查看完整输出 (' + e.truncation.rawLines + ' 行)</button>'
+          : '';
+        html += renderStreamTextBlock(detail, 'tool-' + evKey, fullToolText, e.toolName + ' · ' + toolLoc, 'seq=' + evKey + ' · ' + fmtDur(e.durationMs), { extraHtml: extraBtn });
         if (e.factValidation && e.factValidation.rejectReason) {
-          html += '<div class="stream-note" style="color:#ff7b72;">' + escHtml(e.factValidation.rejectReason) + '</div>';
-        }
-        if (e.truncation && e.truncation.outputRef) {
-          html += '<div><button type="button" class="btn-link" data-output-ref="' + escHtml(e.truncation.outputRef) + '">查看完整输出 (' + e.truncation.rawLines + ' 行)</button></div>';
+          html += renderStreamTextBlock(detail, 'reject-' + evKey, e.factValidation.rejectReason, 'submit_fact 拒绝原因', toolLoc, { noteStyle: 'error' });
         }
         html += '</div>';
       }
@@ -2699,6 +2871,13 @@ export function renderUiHtml(): string {
     html += '<span class="badge ' + stCls + '">' + escHtml(statusText(d.status)) + ' · ' + escHtml(lp.currentPhase || '') + '</span>';
     if ((m.operatorHintCount || 0) > 0) {
       html += '<span class="badge hint">Hints ' + fmtNum(m.operatorHintCount) + '</span>';
+    }
+    var runCaps = (runStart && runStart.capabilities) || null;
+    if (runCaps) {
+      if (runCaps.kb) html += '<span class="badge hint">KB</span>';
+      if (runCaps.skills) html += '<span class="badge hint">Skills</span>';
+      if (runCaps.webFetch) html += '<span class="badge hint">WebFetch</span>';
+      if (runCaps.webSearch) html += '<span class="badge hint">WebSearch</span>';
     }
     html += '<span class="topbar-meta" title="' + escHtml(modelLabel + ' · task: ' + taskLabel) + '">' + escHtml(modelLabel) + (taskLabel ? (' · ' + escHtml(taskLabel)) : '') + '</span>';
     html += '</div>';
@@ -2837,7 +3016,7 @@ export function renderUiHtml(): string {
       html += renderChatPanel(d);
     } else {
       html += '<div class="stream-toolbar"><div class="stream-filters">';
-      var filters = [['all', '全部'], ['bash', 'Bash'], ['fact', 'Fact'], ['llm', 'LLM'], ['hint', 'Hint']];
+      var filters = [['all', '全部'], ['bash', 'Bash'], ['fact', 'Fact'], ['llm', 'LLM'], ['hint', 'Hint'], ['cap', '能力']];
       for (var fi = 0; fi < filters.length; fi++) {
         var fv = filters[fi];
         html += '<button type="button" class="tab' + (state.streamFilter === fv[0] ? ' active' : '') + '" data-filter="' + fv[0] + '">' + fv[1] + '</button>';
@@ -2854,7 +3033,10 @@ export function renderUiHtml(): string {
     // Restore scroll positions
     var newStreamEl = document.getElementById('streamList');
     if (newStreamEl) {
-      if (state.autoScroll && lp.isRunning) {
+      if (state.suppressAutoScrollOnce) {
+        newStreamEl.scrollTop = prevStreamScroll;
+        state.suppressAutoScrollOnce = false;
+      } else if (state.autoScroll && lp.isRunning) {
         newStreamEl.scrollTop = newStreamEl.scrollHeight;
       } else {
         newStreamEl.scrollTop = prevStreamScroll;
@@ -3163,6 +3345,37 @@ export function renderUiHtml(): string {
         openOutputModal(d.runId, this.getAttribute('data-output-ref'));
       });
     }
+
+    var toggleStreamBtns = container.querySelectorAll('[data-toggle-stream-key]');
+    for (var tsi = 0; tsi < toggleStreamBtns.length; tsi++) {
+      toggleStreamBtns[tsi].addEventListener('click', function () {
+        var k = this.getAttribute('data-toggle-stream-key');
+        if (!k) return;
+        state.expandedStreamKeys[k] = !state.expandedStreamKeys[k];
+        if (!state.expandedStreamKeys[k]) delete state.expandedStreamKeys[k];
+        state.suppressAutoScrollOnce = true;
+        state.lastDetailSig = computeDetailSig(state.detail);
+        renderMain();
+      });
+    }
+
+    var modalStreamBtns = container.querySelectorAll('[data-modal-stream-key]');
+    for (var msi = 0; msi < modalStreamBtns.length; msi++) {
+      modalStreamBtns[msi].addEventListener('click', function () {
+        var mk = this.getAttribute('data-modal-stream-key');
+        var item = mk && state.streamTextCache && state.streamTextCache[mk];
+        if (!item) return;
+        openTextModal(item.title, item.meta, item.text);
+      });
+    }
+  }
+
+  function openTextModal(title, meta, content) {
+    var modal = document.getElementById('outputModal');
+    document.getElementById('outputTitle').textContent = title || '完整内容';
+    document.getElementById('outputMeta').textContent = meta || '';
+    document.getElementById('outputContent').textContent = content || '';
+    modal.classList.add('open');
   }
 
   function openOutputModal(runId, ref) {
@@ -3258,6 +3471,24 @@ export function renderUiHtml(): string {
         saveFileEl.value = slugToLocalFile(taskIdEl.value, 'task');
       }
     }
+    syncLaunchCapabilityBoxes(t.capabilities);
+  }
+
+  function syncLaunchCapabilityBoxes(taskCaps) {
+    var proj = (state.configs && state.configs.capabilities && state.configs.capabilities.resolved) || {};
+    var tc = taskCaps || {};
+    var kbOn = (tc.kb && typeof tc.kb.enabled === 'boolean') ? tc.kb.enabled : Boolean(proj.kb && proj.kb.enabled);
+    var skOn = (tc.skills && typeof tc.skills.enabled === 'boolean') ? tc.skills.enabled : Boolean(proj.skills && proj.skills.enabled);
+    var wfOn = (tc.webFetch && typeof tc.webFetch.enabled === 'boolean') ? tc.webFetch.enabled : Boolean(proj.webFetch && proj.webFetch.enabled);
+    var wsOn = (tc.webSearch && typeof tc.webSearch.enabled === 'boolean') ? tc.webSearch.enabled : Boolean(proj.webSearch && proj.webSearch.enabled);
+    var elKb = document.getElementById('cfgCapKb');
+    var elSk = document.getElementById('cfgCapSkills');
+    var elWf = document.getElementById('cfgCapWebFetch');
+    var elWs = document.getElementById('cfgCapWebSearch');
+    if (elKb) elKb.checked = kbOn;
+    if (elSk) elSk.checked = skOn;
+    if (elWf) elWf.checked = wfOn;
+    if (elWs) elWs.checked = wsOn;
   }
 
   function syncModelHint() {
@@ -3343,6 +3574,7 @@ export function renderUiHtml(): string {
         document.getElementById('cfgStepBash').value = bg.stepBashBudget || 15;
         document.getElementById('cfgSandboxImage').value = sb.image || 'drink-kali-slim:latest';
         document.getElementById('cfgCmdTimeout').value = sb.commandTimeoutSec || 90;
+        syncLaunchCapabilityBoxes(st.capabilities);
         saveChk.checked = true;
         saveFileEl.value = slugToLocalFile(nextId, 'task');
         document.getElementById('templateHint').textContent = '已从历史运行复用配置，请确认新的任务 ID 与目标端点。';
@@ -3388,6 +3620,9 @@ export function renderUiHtml(): string {
             state.selectedTaskFile = data.tasks[0].file;
           }
         }),
+        fetchJson('/api/capabilities').then(function (capData) {
+          state.capData = capData;
+        }).catch(function () {}),
         state.builtinCatalog.providers.length === 0
           ? fetchJson('/api/configs/builtin-catalog').then(function (cat) { state.builtinCatalog = cat; }).catch(function () {})
           : Promise.resolve()
@@ -3771,6 +4006,24 @@ export function renderUiHtml(): string {
       html += '<label class="checkbox-line"><input id="tKeep" type="checkbox"' + (sb.keepContainer ? ' checked' : '') + ' /> keepContainer</label>';
       html += '<label class="checkbox-line"><input id="tTruncEnabled" type="checkbox"' + (tr.enabled !== false ? ' checked' : '') + ' /> 启用长输出截断</label>';
       html += '</div></div></div>';
+
+      var tc = raw.capabilities || {};
+      var kbVal = (tc.kb && typeof tc.kb.enabled === 'boolean') ? String(tc.kb.enabled) : 'inherit';
+      var skVal = (tc.skills && typeof tc.skills.enabled === 'boolean') ? String(tc.skills.enabled) : 'inherit';
+      var wfVal = (tc.webFetch && typeof tc.webFetch.enabled === 'boolean') ? String(tc.webFetch.enabled) : 'inherit';
+      var wsVal = (tc.webSearch && typeof tc.webSearch.enabled === 'boolean') ? String(tc.webSearch.enabled) : 'inherit';
+      function capTriOpts(v) {
+        return '<option value="inherit"' + (v === 'inherit' ? ' selected' : '') + '>继承项目默认</option>'
+          + '<option value="true"' + (v === 'true' ? ' selected' : '') + '>启用</option>'
+          + '<option value="false"' + (v === 'false' ? ' selected' : '') + '>关闭</option>';
+      }
+      html += '<div class="cfg-section-title">扩展能力覆盖（KB / Skills / WebFetch / WebSearch）</div>';
+      html += '<div class="form-grid">';
+      html += '<div class="field"><label for="tCapKb">本地知识库 (KB)</label><select id="tCapKb">' + capTriOpts(kbVal) + '</select></div>';
+      html += '<div class="field"><label for="tCapSkills">Skills</label><select id="tCapSkills">' + capTriOpts(skVal) + '</select></div>';
+      html += '<div class="field"><label for="tCapWebFetch">WebFetch</label><select id="tCapWebFetch">' + capTriOpts(wfVal) + '</select></div>';
+      html += '<div class="field"><label for="tCapWebSearch">WebSearch</label><select id="tCapWebSearch">' + capTriOpts(wsVal) + '</select></div>';
+      html += '</div>';
     }
 
     html += '<div class="cfg-actions">';
@@ -3837,6 +4090,16 @@ export function renderUiHtml(): string {
       sandbox: sandbox,
       budget: budget
     };
+    var taskCaps = {};
+    var vKb = document.getElementById('tCapKb').value;
+    var vSk = document.getElementById('tCapSkills').value;
+    var vWf = document.getElementById('tCapWebFetch').value;
+    var vWs = document.getElementById('tCapWebSearch').value;
+    if (vKb !== 'inherit') taskCaps.kb = { enabled: vKb === 'true' };
+    if (vSk !== 'inherit') taskCaps.skills = { enabled: vSk === 'true' };
+    if (vWf !== 'inherit') taskCaps.webFetch = { enabled: vWf === 'true' };
+    if (vWs !== 'inherit') taskCaps.webSearch = { enabled: vWs === 'true' };
+    if (Object.keys(taskCaps).length > 0) task.capabilities = taskCaps;
     if (notes) task.target.notes = notes;
     if (tags.length > 0) task.tags = tags;
     return { file: file, task: task };
@@ -3878,6 +4141,153 @@ export function renderUiHtml(): string {
     return html;
   }
 
+  function reloadCapabilities(after) {
+    return fetchJson('/api/capabilities').then(function (data) {
+      state.capData = data;
+      if (state.configs) {
+        state.configs.capabilities = {
+          project: data.project,
+          resolved: data.resolved,
+          kbDocsCount: (data.kbDocs || []).length,
+          skillsCount: (data.skills || []).length
+        };
+      }
+      if (after) after(data);
+    });
+  }
+
+  function renderCapabilitiesTab() {
+    var cd = state.capData || { project: {}, resolved: {}, kbDocs: [], skills: [] };
+    var res = cd.resolved || {};
+    var kb = res.kb || { enabled: false, dir: 'knowledge', maxResults: 5 };
+    var sk = res.skills || { enabled: false, dir: 'skills', allowed: [] };
+    var wf = res.webFetch || { enabled: false, timeoutSec: 20, maxBytes: 262144, allowDomains: [], denyDomains: [], allowPrivateHosts: false };
+    var ws = res.webSearch || { enabled: false, provider: 'bing_rss', maxResults: 6, timeoutSec: 20 };
+    var kbDocs = cd.kbDocs || [];
+    var skills = cd.skills || [];
+
+    var html = '<div style="display:flex;flex-direction:column;gap:12px;">';
+    if (state.cfgMsg) {
+      html += '<div class="status-banner ' + escHtml(state.cfgMsg.kind) + '">' + escHtml(state.cfgMsg.text) + '</div>';
+    }
+
+    // 1. Project defaults form
+    html += '<div class="panel"><div class="panel-head"><span class="panel-title">项目默认开关与参数（' + escHtml(cd.file || 'capabilities.local.json') + '）</span>';
+    html += '<span class="stream-note">全部默认关闭 · 可在单个任务或新建运行弹窗中独立覆盖</span></div>';
+    html += '<div class="panel-body"><form id="capCfgForm" style="display:flex;flex-direction:column;gap:12px;">';
+    html += '<div class="form-grid">';
+
+    html += '<div class="field"><label class="checkbox-line"><input id="capKbEnabled" type="checkbox"' + (kb.enabled ? ' checked' : '') + ' /> 启用本地知识库 (KB)</label></div>';
+    html += '<div class="field"><label class="checkbox-line"><input id="capSkillsEnabled" type="checkbox"' + (sk.enabled ? ' checked' : '') + ' /> 启用 Skills</label></div>';
+    html += '<div class="field"><label for="capKbDir">知识库目录 (kb.dir)</label><input id="capKbDir" type="text" value="' + escHtml(kb.dir || 'knowledge') + '" /></div>';
+    html += '<div class="field"><label for="capKbMaxResults">检索返回数 (kb.maxResults)</label><input id="capKbMaxResults" type="number" min="1" max="50" value="' + escHtml(kb.maxResults != null ? kb.maxResults : 5) + '" /></div>';
+    html += '<div class="field"><label for="capSkillsDir">Skills 目录 (skills.dir)</label><input id="capSkillsDir" type="text" value="' + escHtml(sk.dir || 'skills') + '" /></div>';
+    html += '<div class="field"><label for="capSkillsAllowed">允许的 Skills（逗号分隔，留空=全部）</label><input id="capSkillsAllowed" type="text" value="' + escHtml((sk.allowed || []).join(', ')) + '" placeholder="留空则暴露全部 Skill" /></div>';
+
+    html += '<div class="field"><label class="checkbox-line"><input id="capWfEnabled" type="checkbox"' + (wf.enabled ? ' checked' : '') + ' /> 启用 WebFetch（宿主机抓取 URL）</label></div>';
+    html += '<div class="field"><label class="checkbox-line"><input id="capWfPrivate" type="checkbox"' + (wf.allowPrivateHosts ? ' checked' : '') + ' /> 允许内网/回环地址（默认关，防 SSRF）</label></div>';
+    html += '<div class="field"><label for="capWfTimeout">WebFetch 超时（秒）</label><input id="capWfTimeout" type="number" min="1" max="180" value="' + escHtml(wf.timeoutSec != null ? wf.timeoutSec : 20) + '" /></div>';
+    html += '<div class="field"><label for="capWfMaxBytes">WebFetch 最大字节数</label><input id="capWfMaxBytes" type="number" min="1024" max="5242880" value="' + escHtml(wf.maxBytes != null ? wf.maxBytes : 262144) + '" /></div>';
+    html += '<div class="field"><label for="capWfAllow">域名白名单（逗号分隔，留空不限）</label><input id="capWfAllow" type="text" value="' + escHtml((wf.allowDomains || []).join(', ')) + '" /></div>';
+    html += '<div class="field"><label for="capWfDeny">域名黑名单（逗号分隔）</label><input id="capWfDeny" type="text" value="' + escHtml((wf.denyDomains || []).join(', ')) + '" /></div>';
+
+    html += '<div class="field"><label class="checkbox-line"><input id="capWsEnabled" type="checkbox"' + (ws.enabled ? ' checked' : '') + ' /> 启用 WebSearch（宿主机检索）</label></div>';
+    html += '<div class="field"><label for="capWsProvider">搜索源 (webSearch.provider)</label><select id="capWsProvider">';
+    var wsProviders = [['bing_rss', 'Bing RSS (cn.bing.com)'], ['duckduckgo_html', 'DuckDuckGo HTML'], ['github_code', 'GitHub Repositories API'], ['custom_json', '自定义 JSON 接口']];
+    for (var wpi = 0; wpi < wsProviders.length; wpi++) {
+      var wp = wsProviders[wpi];
+      html += '<option value="' + wp[0] + '"' + ((ws.provider || 'bing_rss') === wp[0] ? ' selected' : '') + '>' + wp[1] + '</option>';
+    }
+    html += '</select></div>';
+    html += '<div class="field"><label for="capWsMaxResults">搜索返回数 (maxResults)</label><input id="capWsMaxResults" type="number" min="1" max="25" value="' + escHtml(ws.maxResults != null ? ws.maxResults : 6) + '" /></div>';
+    html += '<div class="field"><label for="capWsTimeout">搜索超时（秒）</label><input id="capWsTimeout" type="number" min="1" max="120" value="' + escHtml(ws.timeoutSec != null ? ws.timeoutSec : 20) + '" /></div>';
+    html += '<div class="field"><label for="capWsEndpoint">自定义搜索 URL（含 {query}，可选）</label><input id="capWsEndpoint" type="text" value="' + escHtml(ws.customEndpoint || '') + '" placeholder="https://example.com/search?q={query}" /></div>';
+    html += '<div class="field"><label for="capWsKeyEnv">可选 Token 环境变量名 (apiKeyEnv)</label><input id="capWsKeyEnv" type="text" value="' + escHtml(ws.apiKeyEnv || '') + '" placeholder="例如：GITHUB_TOKEN" /></div>';
+
+    html += '</div><div class="cfg-actions"><div class="cfg-actions-group"></div><div class="cfg-actions-group">';
+    html += '<button class="btn btn-primary" type="submit">保存项目默认配置</button></div></div></form></div></div>';
+
+    // 2. Local KB Manager + Live BM25 Search
+    html += '<div class="cfg-layout">';
+    html += '<div class="panel"><div class="panel-head"><span class="panel-title">本地知识库文档 (' + kbDocs.length + ')</span>';
+    html += '<button class="btn btn-primary" type="button" id="btnNewKbDoc">+ 新建文档</button></div>';
+    html += '<div class="panel-body"><div class="cfg-list">';
+    if (!kbDocs.length) {
+      html += '<div class="muted" style="padding:10px 4px;text-align:center;font-size:11.5px;">暂无 .md / .txt 文档</div>';
+    }
+    for (var ki = 0; ki < kbDocs.length; ki++) {
+      var kd = kbDocs[ki];
+      html += '<button type="button" class="cfg-item' + (!state.kbDraftNew && state.selectedKbPath === kd.relPath ? ' active' : '') + '" data-select-kb="' + escHtml(kd.relPath) + '">';
+      html += '<div class="cfg-item-top"><span class="cfg-item-name" title="' + escHtml(kd.relPath) + '">' + escHtml(kd.relPath) + '</span><span class="badge">' + kd.lineCount + ' 行</span></div>';
+      html += '<div class="stream-note">' + escHtml(kd.title || '') + '</div></button>';
+    }
+    html += '</div></div></div>';
+
+    html += '<div class="panel"><div class="panel-head"><span class="panel-title">' + (state.kbDraftNew ? '新建知识库文档' : (state.selectedKbPath ? escHtml(state.selectedKbPath) : '选择文档编辑或测试检索')) + '</span></div>';
+    html += '<div class="panel-body" style="display:flex;flex-direction:column;gap:10px;">';
+    html += '<div style="display:flex;gap:8px;align-items:center;"><input id="kbSearchInput" type="text" style="flex:1;background:var(--bg);border:1px solid var(--border-strong);border-radius:6px;padding:6px 9px;color:var(--text);" placeholder="输入中英文关键词测试本地 BM25 检索..." value="' + escHtml(state.kbSearchQuery || '') + '" />';
+    html += '<button class="btn" type="button" id="btnTestKbSearch">检索测试</button></div>';
+    if (state.kbSearchHits !== null) {
+      html += '<div style="background:var(--bg);border:1px solid var(--border);border-radius:6px;padding:8px 10px;display:flex;flex-direction:column;gap:6px;font-size:11.5px;">';
+      if (!state.kbSearchHits.length) {
+        html += '<div class="muted">无匹配结果</div>';
+      } else {
+        for (var hi = 0; hi < state.kbSearchHits.length; hi++) {
+          var hit = state.kbSearchHits[hi];
+          html += '<div><strong>' + (hi + 1) + '. ' + escHtml(hit.relPath) + '</strong> <span class="stream-note">(lines ' + hit.startLine + '-' + hit.endLine + ', score=' + hit.score + ')</span>';
+          html += '<div class="stream-note">' + escHtml(hit.heading) + '</div></div>';
+        }
+      }
+      html += '</div>';
+    }
+    if (state.kbDraftNew || state.selectedKbPath) {
+      html += '<form id="kbDocForm" style="display:flex;flex-direction:column;gap:8px;">';
+      html += '<div class="field"><label for="kbDocPath">相对路径（须为 .md / .markdown / .txt）</label><input id="kbDocPath" type="text" value="' + escHtml(state.kbDraftNew ? 'notes/new-note.md' : state.selectedKbPath) + '" required /></div>';
+      html += '<div class="field"><label for="kbDocContent">文档内容</label><textarea id="kbDocContent" style="min-height:220px;">' + escHtml(state.kbDraftContent || '') + '</textarea></div>';
+      html += '<div class="cfg-actions"><div class="cfg-actions-group">';
+      if (!state.kbDraftNew && state.selectedKbPath) {
+        html += '<button class="btn btn-danger" type="button" id="btnDeleteKbDoc">删除文档</button>';
+      }
+      html += '</div><div class="cfg-actions-group"><button class="btn btn-primary" type="submit">保存文档</button></div></div></form>';
+    }
+    html += '</div></div></div>';
+
+    // 3. Local Skills Manager
+    html += '<div class="cfg-layout">';
+    html += '<div class="panel"><div class="panel-head"><span class="panel-title">本地 Skills (' + skills.length + ')</span>';
+    html += '<button class="btn btn-primary" type="button" id="btnNewSkill">+ 新建 Skill</button></div>';
+    html += '<div class="panel-body"><div class="cfg-list">';
+    if (!skills.length) {
+      html += '<div class="muted" style="padding:10px 4px;text-align:center;font-size:11.5px;">暂无 Skill（需包含 SKILL.md）</div>';
+    }
+    for (var si = 0; si < skills.length; si++) {
+      var skItem = skills[si];
+      html += '<button type="button" class="cfg-item' + (!state.skillDraftNew && state.selectedSkillName === skItem.name ? ' active' : '') + '" data-select-skill="' + escHtml(skItem.name) + '">';
+      html += '<div class="cfg-item-top"><span class="cfg-item-name" title="' + escHtml(skItem.name) + '">' + escHtml(skItem.name) + '</span><span class="badge">' + ((skItem.resourceFiles || []).length) + ' 附件</span></div>';
+      html += '<div class="stream-note">' + escHtml(skItem.description || '') + '</div></button>';
+    }
+    html += '</div></div></div>';
+
+    html += '<div class="panel"><div class="panel-head"><span class="panel-title">' + (state.skillDraftNew ? '新建 Skill' : (state.selectedSkillName ? escHtml(state.selectedSkillName + '/SKILL.md') : '选择 Skill 编辑')) + '</span></div>';
+    html += '<div class="panel-body">';
+    if (state.skillDraftNew || state.selectedSkillName) {
+      html += '<form id="skillForm" style="display:flex;flex-direction:column;gap:8px;">';
+      html += '<div class="field"><label for="skillNameInput">Skill 名称（目录名）</label><input id="skillNameInput" type="text" value="' + escHtml(state.skillDraftNew ? 'custom-skill' : state.selectedSkillName) + '" required /></div>';
+      html += '<div class="field"><label for="skillContentInput">SKILL.md 内容（含 YAML frontmatter name/description）</label><textarea id="skillContentInput" style="min-height:220px;">' + escHtml(state.skillDraftContent || '') + '</textarea></div>';
+      html += '<div class="cfg-actions"><div class="cfg-actions-group">';
+      if (!state.skillDraftNew && state.selectedSkillName) {
+        html += '<button class="btn btn-danger" type="button" id="btnDeleteSkill">删除 Skill</button>';
+      }
+      html += '</div><div class="cfg-actions-group"><button class="btn btn-primary" type="submit">保存 Skill</button></div></div></form>';
+    } else {
+      html += '<div class="muted" style="padding:18px;text-align:center;font-size:12px;">点击左侧任意 Skill 查看或编辑 SKILL.md，或点击“+ 新建 Skill”。</div>';
+    }
+    html += '</div></div></div>';
+
+    html += '</div>';
+    return html;
+  }
+
   function renderConfigCenter() {
     syncMainScrollMode();
     var container = document.getElementById('mainScroll');
@@ -3886,11 +4296,13 @@ export function renderUiHtml(): string {
     html += '<div class="tabs">';
     html += '<button type="button" class="tab' + (state.cfgTab === 'models' ? ' active' : '') + '" data-cfg-tab="models">后端模型</button>';
     html += '<button type="button" class="tab' + (state.cfgTab === 'tasks' ? ' active' : '') + '" data-cfg-tab="tasks">任务与沙箱</button>';
+    html += '<button type="button" class="tab' + (state.cfgTab === 'capabilities' ? ' active' : '') + '" data-cfg-tab="capabilities">能力与知识库</button>';
     html += '<button type="button" class="tab' + (state.cfgTab === 'secrets' ? ' active' : '') + '" data-cfg-tab="secrets">密钥环境变量</button>';
     html += '</div></div>';
 
     if (state.cfgTab === 'models') html += renderModelsTab();
     else if (state.cfgTab === 'tasks') html += renderTasksTab();
+    else if (state.cfgTab === 'capabilities') html += renderCapabilitiesTab();
     else html += renderSecretsTab();
 
     html += '</div>';
@@ -3902,6 +4314,10 @@ export function renderUiHtml(): string {
         state.cfgTab = this.getAttribute('data-cfg-tab');
         state.cfgMsg = null;
         state.cfgTestResult = null;
+        if (state.cfgTab === 'capabilities' && !state.capData) {
+          reloadCapabilities().finally(renderConfigCenter);
+          return;
+        }
         renderConfigCenter();
       });
     }
@@ -4195,6 +4611,197 @@ export function renderUiHtml(): string {
         }).finally(renderConfigCenter);
       });
     }
+
+    // Capabilities & KB & Skills bindings
+    var capCfgForm = document.getElementById('capCfgForm');
+    if (capCfgForm) {
+      capCfgForm.addEventListener('submit', function (ev) {
+        ev.preventDefault();
+        function splitCsv(id) {
+          var el = document.getElementById(id);
+          return el ? el.value.split(/[\r\n,]+/).map(function (s) { return s.trim(); }).filter(Boolean) : [];
+        }
+        var payload = {
+          kb: {
+            enabled: document.getElementById('capKbEnabled').checked,
+            dir: document.getElementById('capKbDir').value.trim() || 'knowledge',
+            maxResults: Number(document.getElementById('capKbMaxResults').value || 5)
+          },
+          skills: {
+            enabled: document.getElementById('capSkillsEnabled').checked,
+            dir: document.getElementById('capSkillsDir').value.trim() || 'skills',
+            allowed: splitCsv('capSkillsAllowed')
+          },
+          webFetch: {
+            enabled: document.getElementById('capWfEnabled').checked,
+            allowPrivateHosts: document.getElementById('capWfPrivate').checked,
+            timeoutSec: Number(document.getElementById('capWfTimeout').value || 20),
+            maxBytes: Number(document.getElementById('capWfMaxBytes').value || 262144),
+            allowDomains: splitCsv('capWfAllow'),
+            denyDomains: splitCsv('capWfDeny')
+          },
+          webSearch: {
+            enabled: document.getElementById('capWsEnabled').checked,
+            provider: document.getElementById('capWsProvider').value,
+            maxResults: Number(document.getElementById('capWsMaxResults').value || 6),
+            timeoutSec: Number(document.getElementById('capWsTimeout').value || 20),
+            customEndpoint: document.getElementById('capWsEndpoint').value.trim() || undefined,
+            apiKeyEnv: document.getElementById('capWsKeyEnv').value.trim() || undefined
+          }
+        };
+        fetchJson('/api/capabilities', {
+          method: 'PUT',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(payload)
+        }).then(function (data) {
+          state.capData = data;
+          state.cfgMsg = { kind: 'ok', text: '项目默认能力配置已保存至 ' + (data.file || 'capabilities.local.json') + ' 并实时生效。' };
+          return reloadConfigsOnly();
+        }).catch(function (err) {
+          state.cfgMsg = { kind: 'err', text: '保存失败: ' + err.message };
+        }).finally(renderConfigCenter);
+      });
+    }
+
+    var btnNewKbDoc = document.getElementById('btnNewKbDoc');
+    if (btnNewKbDoc) btnNewKbDoc.addEventListener('click', function () {
+      state.kbDraftNew = true;
+      state.selectedKbPath = null;
+      state.kbDraftContent = '# New Note\n\n## Summary\n\n';
+      state.cfgMsg = null;
+      renderConfigCenter();
+    });
+
+    var kbSelectBtns = container.querySelectorAll('[data-select-kb]');
+    for (var ksi = 0; ksi < kbSelectBtns.length; ksi++) {
+      kbSelectBtns[ksi].addEventListener('click', function () {
+        var relPath = this.getAttribute('data-select-kb');
+        fetchJson('/api/kb/docs?path=' + encodeURIComponent(relPath)).then(function (doc) {
+          state.kbDraftNew = false;
+          state.selectedKbPath = doc.relPath;
+          state.kbDraftContent = doc.content;
+          state.cfgMsg = null;
+          renderConfigCenter();
+        }).catch(function (err) {
+          state.cfgMsg = { kind: 'err', text: '读取文档失败: ' + err.message };
+          renderConfigCenter();
+        });
+      });
+    }
+
+    var btnTestKbSearch = document.getElementById('btnTestKbSearch');
+    if (btnTestKbSearch) btnTestKbSearch.addEventListener('click', function () {
+      var q = (document.getElementById('kbSearchInput').value || '').trim();
+      state.kbSearchQuery = q;
+      if (!q) {
+        state.kbSearchHits = [];
+        renderConfigCenter();
+        return;
+      }
+      fetchJson('/api/kb/search?q=' + encodeURIComponent(q)).then(function (res) {
+        state.kbSearchHits = res.hits || [];
+        renderConfigCenter();
+      }).catch(function (err) {
+        state.cfgMsg = { kind: 'err', text: '检索失败: ' + err.message };
+        renderConfigCenter();
+      });
+    });
+
+    var kbDocForm = document.getElementById('kbDocForm');
+    if (kbDocForm) kbDocForm.addEventListener('submit', function (ev) {
+      ev.preventDefault();
+      var p = document.getElementById('kbDocPath').value.trim();
+      var c = document.getElementById('kbDocContent').value;
+      fetchJson('/api/kb/docs', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ path: p, content: c })
+      }).then(function (res) {
+        state.kbDraftNew = false;
+        state.selectedKbPath = res.doc.relPath;
+        state.kbDraftContent = c;
+        state.cfgMsg = { kind: 'ok', text: '已保存知识库文档: ' + res.doc.relPath };
+        return reloadCapabilities();
+      }).catch(function (err) {
+        state.cfgMsg = { kind: 'err', text: '保存文档失败: ' + err.message };
+      }).finally(renderConfigCenter);
+    });
+
+    var btnDeleteKbDoc = document.getElementById('btnDeleteKbDoc');
+    if (btnDeleteKbDoc) btnDeleteKbDoc.addEventListener('click', function () {
+      var p = state.selectedKbPath;
+      if (!p) return;
+      fetchJson('/api/kb/docs?path=' + encodeURIComponent(p), { method: 'DELETE' }).then(function () {
+        state.selectedKbPath = null;
+        state.kbDraftNew = false;
+        state.kbDraftContent = '';
+        state.cfgMsg = { kind: 'ok', text: '已删除文档: ' + p };
+        return reloadCapabilities();
+      }).catch(function (err) {
+        state.cfgMsg = { kind: 'err', text: '删除文档失败: ' + err.message };
+      }).finally(renderConfigCenter);
+    });
+
+    var btnNewSkill = document.getElementById('btnNewSkill');
+    if (btnNewSkill) btnNewSkill.addEventListener('click', function () {
+      state.skillDraftNew = true;
+      state.selectedSkillName = null;
+      state.skillDraftContent = '---\nname: custom-skill\ndescription: Short description of when to use this skill\n---\n\n# Custom Skill\n\n';
+      state.cfgMsg = null;
+      renderConfigCenter();
+    });
+
+    var skillSelectBtns = container.querySelectorAll('[data-select-skill]');
+    for (var ssi = 0; ssi < skillSelectBtns.length; ssi++) {
+      skillSelectBtns[ssi].addEventListener('click', function () {
+        var name = this.getAttribute('data-select-skill');
+        fetchJson('/api/skills?name=' + encodeURIComponent(name)).then(function (skRes) {
+          state.skillDraftNew = false;
+          state.selectedSkillName = skRes.name;
+          state.skillDraftContent = skRes.content;
+          state.cfgMsg = null;
+          renderConfigCenter();
+        }).catch(function (err) {
+          state.cfgMsg = { kind: 'err', text: '读取 Skill 失败: ' + err.message };
+          renderConfigCenter();
+        });
+      });
+    }
+
+    var skillForm = document.getElementById('skillForm');
+    if (skillForm) skillForm.addEventListener('submit', function (ev) {
+      ev.preventDefault();
+      var name = document.getElementById('skillNameInput').value.trim();
+      var content = document.getElementById('skillContentInput').value;
+      fetchJson('/api/skills/' + encodeURIComponent(name), {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ content: content })
+      }).then(function (res) {
+        state.skillDraftNew = false;
+        state.selectedSkillName = res.skill.name;
+        state.skillDraftContent = content;
+        state.cfgMsg = { kind: 'ok', text: '已保存 Skill: ' + res.skill.name };
+        return reloadCapabilities();
+      }).catch(function (err) {
+        state.cfgMsg = { kind: 'err', text: '保存 Skill 失败: ' + err.message };
+      }).finally(renderConfigCenter);
+    });
+
+    var btnDeleteSkill = document.getElementById('btnDeleteSkill');
+    if (btnDeleteSkill) btnDeleteSkill.addEventListener('click', function () {
+      var name = state.selectedSkillName;
+      if (!name) return;
+      fetchJson('/api/skills/' + encodeURIComponent(name), { method: 'DELETE' }).then(function () {
+        state.selectedSkillName = null;
+        state.skillDraftNew = false;
+        state.skillDraftContent = '';
+        state.cfgMsg = { kind: 'ok', text: '已删除 Skill: ' + name };
+        return reloadCapabilities();
+      }).catch(function (err) {
+        state.cfgMsg = { kind: 'err', text: '删除 Skill 失败: ' + err.message };
+      }).finally(renderConfigCenter);
+    });
   }
 
   function selectRun(runId) {
@@ -4338,7 +4945,13 @@ export function renderUiHtml(): string {
         maxWallTimeSec: document.getElementById('cfgMaxWall').value !== '' ? Number(document.getElementById('cfgMaxWall').value) : undefined,
         stepBashBudget: document.getElementById('cfgStepBash').value ? Number(document.getElementById('cfgStepBash').value) : undefined,
         commandTimeoutSec: document.getElementById('cfgCmdTimeout').value ? Number(document.getElementById('cfgCmdTimeout').value) : undefined,
-        sandboxImage: document.getElementById('cfgSandboxImage').value.trim() || undefined
+        sandboxImage: document.getElementById('cfgSandboxImage').value.trim() || undefined,
+        capabilities: {
+          kb: Boolean(document.getElementById('cfgCapKb') && document.getElementById('cfgCapKb').checked),
+          skills: Boolean(document.getElementById('cfgCapSkills') && document.getElementById('cfgCapSkills').checked),
+          webFetch: Boolean(document.getElementById('cfgCapWebFetch') && document.getElementById('cfgCapWebFetch').checked),
+          webSearch: Boolean(document.getElementById('cfgCapWebSearch') && document.getElementById('cfgCapWebSearch').checked)
+        }
       }
     };
     if (tplVal.indexOf('local:') === 0) {

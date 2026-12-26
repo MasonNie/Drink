@@ -6,7 +6,7 @@ import { test } from "node:test";
 import type { Usage } from "@earendil-works/pi-ai";
 import { normalizeTaskConfig, resolveModelProfile, validateModelProfile } from "../config/loader.js";
 import { DefaultBudgetTracker, RunBudgetController } from "../core/budget.js";
-import { RunHintChannel } from "../core/hint.js";
+import { formatOperatorHintMessage, RunHintChannel } from "../core/hint.js";
 import { RunPauseController } from "../core/pause.js";
 import { projectGraphForDecide } from "../graph/projection.js";
 import { computeBashSignature, normalizeBashCommand } from "../graph/signature.js";
@@ -22,7 +22,27 @@ import { formatBaselineSummary } from "../modes/baseline.js";
 import { truncateAndSpillOutput } from "../sandbox/truncation.js";
 import { createDecideTools } from "../tools/decide-tools.js";
 import { validateConditionalFact } from "../tools/submit-fact.js";
+import { readTraceEvents, TraceCollector } from "../trace/collector.js";
 import type { TraceEvent, TraceRunEndEvent } from "../types/trace.js";
+import {
+  deleteKbDocument,
+  listKbDocuments,
+  readKbDocument,
+  searchKb,
+  writeKbDocument,
+} from "../capabilities/kb.js";
+import {
+  deleteSkill,
+  listSkills,
+  readSkill,
+  saveSkillDocument,
+} from "../capabilities/skills.js";
+import { fetchWebPage, htmlToReadableText, searchWeb } from "../capabilities/web.js";
+import {
+  hasAnyCapabilityEnabled,
+  resolveCapabilitiesConfig,
+  validateCapabilitiesConfig,
+} from "../config/capabilities.js";
 
 function makeUsage(input: number, output: number, totalTokens?: number, cacheRead = 0): Usage {
   return {
@@ -1042,4 +1062,518 @@ test("maxWallTimeSec=0 unlimited, RunBudgetController extension, and segmented r
   const m = computeRunMetrics(segTrace);
   assert.equal(m.wallTimeMs, 12_000);
 });
+
+test("TraceCollector.recordToolExecutionEnd stores optional argsDetail only when truncated or multiline", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "drink-trace-detail-"));
+  try {
+    const tracePath = join(dir, "trace.jsonl");
+    const collector = new TraceCollector(tracePath, "detail-run", "v1");
+    const ctx = { mode: "execute" as const, outerRound: 1, stepId: "s001", turnIndex: 1 };
+
+    // 1. Short single-line bash command -> argsDetail omitted
+    await collector.recordToolExecutionEnd(
+      ctx,
+      { toolCallId: "tc1", toolName: "bash", result: {}, isError: false, durationMs: 5 },
+      { command: "echo hello" },
+    );
+
+    // 2. Long multiline bash command -> argsSummary capped at 120, argsDetail preserves full text & newlines
+    const longCmd = "echo line1\n" + "echo " + "a".repeat(160) + "\necho line3";
+    await collector.recordToolExecutionEnd(
+      ctx,
+      { toolCallId: "tc2", toolName: "bash", result: {}, isError: false, durationMs: 10 },
+      { command: longCmd },
+    );
+
+    // 3. Long structured tool call (plan_step) -> argsDetail is pretty-printed JSON
+    const planArgs = {
+      objective: "Inspect target service behavior in detail " + "x".repeat(100),
+      hypothesis: "Endpoint exposes status metadata",
+      basedOnFactIds: ["f001"],
+    };
+    await collector.recordToolExecutionEnd(
+      { mode: "decide", outerRound: 2, turnIndex: 1 },
+      { toolCallId: "tc3", toolName: "plan_step", result: {}, isError: false, durationMs: 2 },
+      planArgs,
+    );
+
+    // 4. Huge bash command (> 16,384 chars) -> argsDetail capped cleanly with truncation suffix
+    const hugeCmd = "echo " + "z".repeat(17_000);
+    await collector.recordToolExecutionEnd(
+      ctx,
+      { toolCallId: "tc4", toolName: "bash", result: {}, isError: false, durationMs: 3 },
+      { command: hugeCmd },
+    );
+
+    const events = await readTraceEvents(tracePath);
+    assert.equal(events.length, 4);
+
+    const e1 = events[0]!;
+    assert.equal(e1.type, "tool_call");
+    assert.equal(e1.argsSummary, "echo hello");
+    assert.equal("argsDetail" in e1, false);
+
+    const e2 = events[1]!;
+    assert.equal(e2.type, "tool_call");
+    assert.ok(e2.argsSummary.length <= 120);
+    assert.ok(e2.argsSummary.endsWith("..."));
+    assert.equal(e2.argsDetail, longCmd);
+    assert.ok(e2.argsDetail.includes("\n"));
+
+    const e3 = events[2]!;
+    assert.equal(e3.type, "tool_call");
+    assert.ok(e3.argsSummary.length <= 120);
+    assert.ok(e3.argsSummary.endsWith("..."));
+    assert.equal(e3.argsDetail, JSON.stringify(planArgs, null, 2));
+
+    const e4 = events[3]!;
+    assert.equal(e4.type, "tool_call");
+    assert.ok(e4.argsDetail);
+    assert.ok(e4.argsDetail.includes("... [truncated "));
+    assert.ok(e4.argsDetail.length < hugeCmd.length);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("resolveCapabilitiesConfig merges DEFAULT -> project -> task and validates fields", () => {
+  const defaults = resolveCapabilitiesConfig();
+  assert.equal(hasAnyCapabilityEnabled(defaults), false);
+  assert.equal(defaults.kb.dir, "knowledge");
+  assert.equal(defaults.skills.dir, "skills");
+  assert.equal(defaults.webFetch.allowPrivateHosts, false);
+  assert.equal(defaults.webSearch.provider, "bing_rss");
+
+  const merged = resolveCapabilitiesConfig(
+    { kb: { enabled: false }, webSearch: { enabled: true, maxResults: 3 } },
+    {
+      kb: { enabled: true, dir: "custom-kb", maxResults: 8 },
+      skills: { enabled: true, allowed: ["alpha"] },
+      webSearch: { provider: "github_code", maxResults: 10 },
+    },
+  );
+  assert.equal(hasAnyCapabilityEnabled(merged), true);
+  assert.equal(merged.kb.enabled, false);
+  assert.equal(merged.kb.dir, "custom-kb");
+  assert.equal(merged.kb.maxResults, 8);
+  assert.equal(merged.skills.enabled, true);
+  assert.deepEqual(merged.skills.allowed, ["alpha"]);
+  assert.equal(merged.webSearch.enabled, true);
+  assert.equal(merged.webSearch.provider, "github_code");
+  assert.equal(merged.webSearch.maxResults, 3);
+
+  assert.throws(
+    () => validateCapabilitiesConfig({ webSearch: { provider: "unknown_engine" } }),
+    /provider/,
+  );
+  assert.throws(
+    () => validateCapabilitiesConfig({ webFetch: { timeoutSec: 0 } }),
+    /timeoutSec/,
+  );
+});
+
+test("Local KB supports bilingual BM25 search, bounded reads, CRUD, and path traversal guards", async () => {
+  const kbDir = await mkdtemp(join(tmpdir(), "drink-kb-unit-"));
+  try {
+    await writeKbDocument(
+      kbDir,
+      "guides/http-notes.md",
+      [
+        "# HTTP Notes",
+        "",
+        "## Status Codes",
+        "Unauthenticated requests to /api/config return 403.",
+        "",
+        "## 中文接口诊断",
+        "排查服务接口超时与长输出时，先落盘再按行号切片读取。",
+      ].join("\n"),
+    );
+    await writeKbDocument(
+      kbDir,
+      "guides/other.txt",
+      "General notes about container resource limits and memory.",
+    );
+
+    const docs = await listKbDocuments(kbDir);
+    assert.equal(docs.length, 2);
+    assert.equal(docs[0]?.relPath, "guides/http-notes.md");
+
+    const enHits = await searchKb(kbDir, "/api/config 403", 5);
+    assert.ok(enHits.length >= 1);
+    assert.equal(enHits[0]?.relPath, "guides/http-notes.md");
+    assert.equal(enHits[0]?.heading, "Status Codes");
+
+    const zhHits = await searchKb(kbDir, "接口超时 切片读取", 5);
+    assert.ok(zhHits.length >= 1);
+    assert.equal(zhHits[0]?.relPath, "guides/http-notes.md");
+    assert.equal(zhHits[0]?.heading, "中文接口诊断");
+
+    const slice = await readKbDocument(kbDir, "guides/http-notes.md", 3, 4);
+    assert.equal(slice.startLine, 3);
+    assert.equal(slice.endLine, 4);
+    assert.ok(slice.content.includes("Status Codes"));
+    assert.ok(slice.content.includes("403"));
+
+    await assert.rejects(() => readKbDocument(kbDir, "../escape.md"), /Invalid|relative|escapes/i);
+    await assert.rejects(() => writeKbDocument(kbDir, "bad.exe", "nope"), /Unsupported/);
+
+    await deleteKbDocument(kbDir, "guides/other.txt");
+    assert.equal((await listKbDocuments(kbDir)).length, 1);
+  } finally {
+    await rm(kbDir, { recursive: true, force: true });
+  }
+});
+
+test("Local Skills supports frontmatter discovery, allowlist filtering, bundled files, and traversal guards", async () => {
+  const skillsDir = await mkdtemp(join(tmpdir(), "drink-skills-unit-"));
+  try {
+    await saveSkillDocument(
+      skillsDir,
+      "triage-flow",
+      [
+        "---",
+        "name: triage-flow",
+        "description: Systematic hypothesis-driven triage guide",
+        "---",
+        "",
+        "# Triage Flow",
+        "1. Record baseline headers.",
+      ].join("\n"),
+    );
+    await saveSkillDocument(
+      skillsDir,
+      "extra-skill",
+      "---\nname: extra-skill\ndescription: Secondary workflow\n---\n\n# Extra\n",
+    );
+    const refDir = join(skillsDir, "triage-flow", "references");
+    const { mkdir: fsMkdir, writeFile: fsWriteFile } = await import("node:fs/promises");
+    await fsMkdir(refDir, { recursive: true });
+    await fsWriteFile(join(refDir, "checklist.md"), "# Checklist\n- Verify status code\n", "utf8");
+
+    const allSkills = await listSkills(skillsDir);
+    assert.equal(allSkills.length, 2);
+    const triage = allSkills.find((s) => s.name === "triage-flow");
+    assert.ok(triage);
+    assert.equal(triage.description, "Systematic hypothesis-driven triage guide");
+    assert.deepEqual(triage.resourceFiles, ["references/checklist.md"]);
+
+    const filtered = await listSkills(skillsDir, ["triage-flow"]);
+    assert.equal(filtered.length, 1);
+    assert.equal(filtered[0]?.name, "triage-flow");
+
+    const mainRead = await readSkill(skillsDir, "triage-flow", { allowed: ["triage-flow"] });
+    assert.ok(mainRead.content.includes("Record baseline headers."));
+
+    const refRead = await readSkill(skillsDir, "triage-flow", { file: "references/checklist.md" });
+    assert.ok(refRead.content.includes("Verify status code"));
+
+    await assert.rejects(
+      () => readSkill(skillsDir, "extra-skill", { allowed: ["triage-flow"] }),
+      /allowlist/,
+    );
+    await assert.rejects(
+      () => readSkill(skillsDir, "triage-flow", { file: "../extra-skill/SKILL.md" }),
+      /Invalid/,
+    );
+
+    await deleteSkill(skillsDir, "extra-skill");
+    assert.equal((await listSkills(skillsDir)).length, 1);
+  } finally {
+    await rm(skillsDir, { recursive: true, force: true });
+  }
+});
+
+test("WebFetch SSRF guards, htmlToReadableText, and WebSearch provider parsers work offline via mocks", async () => {
+  const cleaned = htmlToReadableText(
+    "<html><head><style>body{color:red}</style><script>alert(1)</script></head><body><h1>Docs</h1><p>Hello &amp; welcome</p><li>Item 1</li></body></html>",
+  );
+  assert.ok(cleaned.includes("# Docs"));
+  assert.ok(cleaned.includes("Hello & welcome"));
+  assert.ok(cleaned.includes("- Item 1"));
+  assert.ok(!cleaned.includes("alert(1)"));
+  assert.ok(!cleaned.includes("color:red"));
+
+  const baseFetchCfg = resolveCapabilitiesConfig({ webFetch: { enabled: true } }).webFetch;
+  const publicDns = async () => ["93.184.216.34"];
+  const privateDns = async () => ["127.0.0.1"];
+
+  await assert.rejects(
+    () => fetchWebPage("http://localhost:8080/secret", baseFetchCfg, { dnsLookup: publicDns }),
+    /Private\/loopback/,
+  );
+  await assert.rejects(
+    () => fetchWebPage("http://10.0.0.1/internal", baseFetchCfg, { dnsLookup: publicDns }),
+    /Private\/loopback/,
+  );
+  await assert.rejects(
+    () => fetchWebPage("https://evil.example/a", baseFetchCfg, { dnsLookup: privateDns }),
+    /SSRF guard/,
+  );
+
+  // Redirect to 127.0.0.1 must be blocked on hop 2
+  const redirectFetch: typeof fetch = async () =>
+    new Response(null, { status: 302, headers: { location: "http://127.0.0.1/admin" } });
+  await assert.rejects(
+    () =>
+      fetchWebPage("https://docs.example.com/start", baseFetchCfg, {
+        dnsLookup: publicDns,
+        fetchImpl: redirectFetch,
+      }),
+    /Private\/loopback/,
+  );
+
+  // allowDomains / denyDomains checks
+  const domainCfg = { ...baseFetchCfg, allowDomains: ["example.com"], denyDomains: ["blocked.example.com"] };
+  await assert.rejects(
+    () => fetchWebPage("https://other.org/", domainCfg, { dnsLookup: publicDns }),
+    /allowDomains/,
+  );
+  await assert.rejects(
+    () => fetchWebPage("https://blocked.example.com/", domainCfg, { dnsLookup: publicDns }),
+    /denyDomains/,
+  );
+
+  const okFetch: typeof fetch = async () =>
+    new Response("<h1>Reference</h1><p>Useful content.</p>", {
+      status: 200,
+      headers: { "content-type": "text/html; charset=utf-8" },
+    });
+  const page = await fetchWebPage("https://docs.example.com/guide", domainCfg, {
+    dnsLookup: publicDns,
+    fetchImpl: okFetch,
+  });
+  assert.equal(page.status, 200);
+  assert.ok(page.text.includes("# Reference"));
+  assert.ok(page.text.includes("Useful content."));
+
+  // Search provider parsers
+  const wsBase = resolveCapabilitiesConfig({ webSearch: { enabled: true } }).webSearch;
+  const bingRes = await searchWeb("test", { ...wsBase, provider: "bing_rss" }, {
+    fetchImpl: async () =>
+      new Response(
+        `<rss><channel><item><title>Bing Hit</title><link>https://example.com/1</link><description>First &amp; best</description></item></channel></rss>`,
+        { status: 200, headers: { "content-type": "application/rss+xml" } },
+      ),
+  });
+  assert.equal(bingRes.hits.length, 1);
+  assert.equal(bingRes.hits[0]?.title, "Bing Hit");
+  assert.equal(bingRes.hits[0]?.snippet, "First & best");
+
+  const ghRes = await searchWeb("drink", { ...wsBase, provider: "github_code" }, {
+    fetchImpl: async () =>
+      new Response(
+        JSON.stringify({
+          items: [{ full_name: "org/repo", html_url: "https://github.com/org/repo", description: "Repo desc", stargazers_count: 42 }],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      ),
+  });
+  assert.equal(ghRes.hits.length, 1);
+  assert.ok(ghRes.hits[0]?.title.includes("org/repo"));
+  assert.equal(ghRes.hits[0]?.url, "https://github.com/org/repo");
+
+  const customRes = await searchWeb(
+    "query text",
+    { ...wsBase, provider: "custom_json", customEndpoint: "https://search.example/api?q={query}" },
+    {
+      fetchImpl: async (url) => {
+        assert.ok(String(url).includes("query%20text"));
+        return new Response(
+          JSON.stringify({ results: [{ title: "Custom Hit", url: "https://example.com/c", snippet: "Custom desc" }] }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      },
+    },
+  );
+  assert.equal(customRes.hits.length, 1);
+  assert.equal(customRes.hits[0]?.title, "Custom Hit");
+});
+
+test("projectGraphForDecide omits capabilities when empty and keeps static prefix stability when populated", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "drink-proj-cap-"));
+  try {
+    const store = new GraphStore(join(dir, "graph.jsonl"), "proj-cap-run");
+    await store.append({
+      type: "goal_init",
+      goalId: "g001",
+      taskId: "t1",
+      objective: "Evaluate service",
+      target: { name: "svc", endpoints: ["http://127.0.0.1:8080"] },
+    });
+    const budget = { startedAtMs: 0, elapsedMs: 1000, outerRounds: 1, totalBashCalls: 0, totalTokens: 0, exceeded: false };
+
+    const plain = projectGraphForDecide(store.getState(), budget, { maxWallTimeSec: 60 });
+    assert.ok(!plain.renderedPrompt.includes("# Available Capabilities"));
+
+    const capLines = [
+      "- executeTools: kb_search, kb_read, read_skill",
+      "- skillsCatalog:",
+      "  - triage-flow: Systematic triage guide",
+    ];
+    const p1 = projectGraphForDecide(store.getState(), budget, { maxWallTimeSec: 60 }, capLines);
+    assert.ok(p1.renderedPrompt.includes("# Available Capabilities"));
+    assert.ok(
+      p1.renderedPrompt.indexOf("# Available Capabilities") < p1.renderedPrompt.indexOf("# Graph History"),
+    );
+    const prefix1 = p1.renderedPrompt.slice(0, p1.renderedPrompt.indexOf("\n# Budget"));
+
+    await store.append({
+      type: "step_planned",
+      stepId: "s001",
+      goalId: "g001",
+      outerRound: 1,
+      objective: "Step 1",
+      hypothesis: "Hyp 1",
+      basedOnFactIds: [],
+    });
+    const p2 = projectGraphForDecide(
+      store.getState(),
+      { ...budget, elapsedMs: 5000, outerRounds: 2 },
+      { maxWallTimeSec: 60 },
+      capLines,
+    );
+    assert.ok(p2.renderedPrompt.startsWith(prefix1));
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("buildSidecarContextMarkdown preserves all Facts and Hints while trimming Bash timeline, and hint formatter requests faithful minimal control check", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "drink-sidecar-prio-"));
+  try {
+    const store = new GraphStore(join(dir, "graph.jsonl"), "prio-run");
+    await store.append({
+      type: "goal_init",
+      goalId: "g001",
+      taskId: "t-prio",
+      objective: "Evaluate service thoroughly",
+      target: { name: "svc", endpoints: ["http://127.0.0.1:8080"] },
+    });
+
+    for (let i = 1; i <= 8; i += 1) {
+      const sid = `s00${i}`;
+      const fid = `f00${i}`;
+      await store.append({
+        type: "step_planned",
+        stepId: sid,
+        goalId: "g001",
+        outerRound: i,
+        objective: `Inspect surface ${i} and collect evidence`,
+        hypothesis: `Hypothesis ${i}`,
+        basedOnFactIds: i > 1 ? [`f00${i - 1}`] : [],
+      });
+      await store.append({
+        type: "fact_recorded",
+        factId: fid,
+        stepId: sid,
+        outerRound: i,
+        claim: `Confirmed observation ${i} for endpoint /v${i}`,
+        condition: `GET /v${i} unauthenticated`,
+        rawObservation: `HTTP/1.1 200 OK MARKER_${i}`,
+        untestedVariants: [`POST /v${i}`],
+      });
+      await store.append({
+        type: "step_completed",
+        stepId: sid,
+        outerRound: i,
+        status: "completed",
+        summary: `Step ${i} finished cleanly`,
+        factIds: [fid],
+        attempts: [],
+      });
+    }
+
+    const trace: TraceEvent[] = [];
+    for (let i = 1; i <= 120; i += 1) {
+      trace.push({
+        seq: i,
+        ts: "2026-12-26T00:00:00.000Z",
+        runId: "prio-run",
+        arch: "v1",
+        type: "tool_call",
+        mode: "execute",
+        outerRound: Math.min(8, Math.ceil(i / 15)),
+        stepId: `s00${Math.min(8, Math.ceil(i / 15))}`,
+        turnIndex: ((i - 1) % 15) + 1,
+        toolCallId: `tc-${i}`,
+        toolName: "bash",
+        argsSummary: `curl -sS http://127.0.0.1:8080/probe/${i}?pad=${"x".repeat(40)}`,
+        isError: false,
+        durationMs: 25,
+        repeat: false,
+        exitCode: 0,
+      });
+    }
+    trace.push(
+      {
+        seq: 121,
+        ts: "2026-12-26T00:01:00.000Z",
+        runId: "prio-run",
+        arch: "v1",
+        type: "operator_hint",
+        hintId: "h001",
+        mode: "execute",
+        outerRound: 3,
+        stepId: "s003",
+        text: "HINT_ALPHA_EXACT_TEXT",
+        replanNow: false,
+        deliveredVia: "execute_steering",
+      },
+      {
+        seq: 122,
+        ts: "2026-12-26T00:02:00.000Z",
+        runId: "prio-run",
+        arch: "v1",
+        type: "operator_hint",
+        hintId: "h002",
+        mode: "execute",
+        outerRound: 7,
+        stepId: "s007",
+        text: "HINT_BETA_EXACT_TEXT",
+        replanNow: true,
+        deliveredVia: "execute_replan",
+      },
+    );
+
+    const ctx = buildSidecarContextMarkdown(
+      {
+        runId: "prio-run",
+        arch: "v1",
+        status: "achieved",
+        stopReason: "decider_stop",
+        outcome: "achieved",
+        summary: "Done",
+        graphState: reduceGraph("prio-run", store.getEvents()),
+        traceEvents: trace,
+        metrics: computeRunMetrics(trace, store.getEvents(), 120_000),
+      },
+      6000,
+    );
+
+    assert.ok(ctx.length <= 6000, `expected <= 6000 chars, got ${ctx.length}`);
+    for (let i = 1; i <= 8; i += 1) {
+      assert.ok(ctx.includes(`[f00${i}]`), `missing Fact f00${i}`);
+      assert.ok(ctx.includes(`MARKER_${i}`), `missing MARKER_${i}`);
+    }
+    assert.ok(ctx.includes("HINT_ALPHA_EXACT_TEXT"));
+    assert.ok(ctx.includes("HINT_BETA_EXACT_TEXT"));
+    assert.ok(ctx.includes("已省略中间"), "expected middle bash timeline trimming marker");
+
+    const sampleHint = {
+      hintId: "h001",
+      text: "Try reference check first",
+      replanNow: false,
+      createdAt: "2026-12-26T00:00:00.000Z",
+    };
+    const execMsg = formatOperatorHintMessage(sampleHint, "execute");
+    const baseMsg = formatOperatorHintMessage(sampleHint, "baseline");
+    assert.ok(execMsg.includes("faithful minimal control check"));
+    assert.ok(baseMsg.includes("faithful minimal control check"));
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+
+
 

@@ -162,6 +162,7 @@ test("UI server serves offline HTML with valid JS, lists/inspects live & done ru
         toolCallId: "tc1",
         toolName: "bash",
         argsSummary: "curl -i http://127.0.0.1:8080/health",
+        argsDetail: "curl -i -sS --max-time 10 \\\n  http://127.0.0.1:8080/health | head -n 50",
         isError: false,
         durationMs: 120,
         repeat: false,
@@ -361,6 +362,15 @@ test("UI server serves offline HTML with valid JS, lists/inspects live & done ru
       assert.ok(html.includes("btnExtendRun"));
       assert.ok(html.includes("btnContinueRun"));
       assert.ok(html.includes("btnContinueUnlimited"));
+      assert.ok(html.includes("data-toggle-stream-key"));
+      assert.ok(html.includes("data-modal-stream-key"));
+      assert.ok(html.includes("resolveStreamToolFullText"));
+      assert.ok(html.includes("expandedStreamKeys"));
+      assert.ok(html.includes("cfgCapKb"));
+      assert.ok(html.includes("cfgCapSkills"));
+      assert.ok(html.includes("cfgCapWebFetch"));
+      assert.ok(html.includes("cfgCapWebSearch"));
+      assert.ok(html.includes("能力与知识库"));
       assert.ok(!html.includes("fonts.googleapis"));
       assert.ok(!html.includes("cdn.jsdelivr"));
       assert.ok(!html.includes("unpkg.com"));
@@ -408,9 +418,15 @@ test("UI server serves offline HTML with valid JS, lists/inspects live & done ru
       const doneV1 = (await doneV1Res.json()) as {
         status: string;
         graphState: { stop: { supportingFactIds: string[] } };
+        traceEvents: Array<{ type: string; argsDetail?: string }>;
       };
       assert.equal(doneV1.status, "achieved");
       assert.deepEqual(doneV1.graphState.stop.supportingFactIds, ["f001"]);
+      const doneToolEv = doneV1.traceEvents.find((e) => e.type === "tool_call");
+      assert.equal(
+        doneToolEv?.argsDetail,
+        "curl -i -sS --max-time 10 \\\n  http://127.0.0.1:8080/health | head -n 50",
+      );
 
       // Test completed Baseline detail
       const doneBaseRes = await fetch(handle.url + "/api/runs/done-base");
@@ -2398,3 +2414,431 @@ test("UI supports unlimited wall time, live +10m extension, timeout CONCLUDE sav
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test("UI manages project capabilities, KB/Skills CRUD, and toggles Execute tools per run", async () => {
+  const root = await mkdtemp(join(tmpdir(), "drink-ui-caps-"));
+  const runsDir = join(root, "runs");
+  const configsDir = join(root, "configs");
+  const kbDir = join(root, "knowledge");
+  const skillsDir = join(root, "skills");
+  const envFile = join(root, ".env.local");
+  await mkdir(runsDir, { recursive: true });
+  await mkdir(configsDir, { recursive: true });
+  await mkdir(kbDir, { recursive: true });
+  await mkdir(skillsDir, { recursive: true });
+
+  const capturedPayloads: Array<{ tools: string[]; text: string }> = [];
+  let reqIdx = 0;
+  let scenario: "cap_on" | "cap_off" = "cap_on";
+
+  function sendSseToolCall(
+    res: import("node:http").ServerResponse,
+    id: string,
+    callId: string,
+    name: string,
+    args: Record<string, unknown>,
+  ) {
+    const chunks = [
+      {
+        id,
+        object: "chat.completion.chunk",
+        created: Math.floor(Date.now() / 1000),
+        model: "cap-model",
+        choices: [
+          {
+            index: 0,
+            delta: {
+              role: "assistant",
+              tool_calls: [{ index: 0, id: callId, type: "function", function: { name, arguments: "" } }],
+            },
+            finish_reason: null,
+          },
+        ],
+      },
+      {
+        id,
+        object: "chat.completion.chunk",
+        created: Math.floor(Date.now() / 1000),
+        model: "cap-model",
+        choices: [
+          {
+            index: 0,
+            delta: { tool_calls: [{ index: 0, function: { arguments: JSON.stringify(args) } }] },
+            finish_reason: null,
+          },
+        ],
+      },
+      {
+        id,
+        object: "chat.completion.chunk",
+        created: Math.floor(Date.now() / 1000),
+        model: "cap-model",
+        choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }],
+        usage: { prompt_tokens: 15, completion_tokens: 6, total_tokens: 21 },
+      },
+    ];
+    for (const c of chunks) res.write(`data: ${JSON.stringify(c)}\n\n`);
+    res.end("data: [DONE]\n\n");
+  }
+
+  const mockLlm = createServer((req, res) => {
+    if (req.url === "/v1/chat/completions" && req.method === "POST") {
+      const chunks: Buffer[] = [];
+      req.on("data", (c: Buffer) => chunks.push(c));
+      req.on("end", () => {
+        const raw = Buffer.concat(chunks).toString("utf8");
+        const parsed = JSON.parse(raw) as { tools?: Array<{ function?: { name?: string } }> };
+        const toolNames = (parsed.tools ?? []).map((t) => t.function?.name ?? "").filter(Boolean).sort();
+        capturedPayloads.push({ tools: toolNames, text: raw });
+        reqIdx += 1;
+        res.writeHead(200, { "content-type": "text/event-stream; charset=utf-8" });
+
+        if (scenario === "cap_off") {
+          if (reqIdx === 1) {
+            sendSseToolCall(res, "off-1", "c-off-1", "plan_step", {
+              objective: "Basic check without caps",
+              hypothesis: "Only default tools should be exposed",
+              basedOnFactIds: [],
+            });
+            return;
+          }
+          if (reqIdx === 2) {
+            sendSseToolCall(res, "off-2", "c-off-2", "submit_fact", {
+              claim: "Completed check with default tools only",
+              condition: "No extension capabilities enabled",
+              rawObservation: "tools=bash,query_graph,submit_fact",
+              untestedVariants: ["other endpoints"],
+              finishStep: true,
+            });
+            return;
+          }
+          sendSseToolCall(res, "off-3", "c-off-3", "stop_task", {
+            outcome: "achieved",
+            summary: "Verified default tools only (f001).",
+            supportingFactIds: ["f001"],
+          });
+          return;
+        }
+
+        // cap_on scenario:
+        // 1: Decide R1 -> plan_step
+        // 2: Execute -> kb_search
+        // 3: Execute -> read_skill
+        // 4: Execute -> web_search
+        // 5: Execute -> web_fetch
+        // 6: Execute -> submit_fact(f001, finishStep: true)
+        // 7: Decide R2 -> stop_task(achieved)
+        if (reqIdx === 1) {
+          sendSseToolCall(res, "on-1", "c-on-1", "plan_step", {
+            objective: "Consult KB, skill, search, and fetch reference",
+            hypothesis: "Enabled capabilities return grounded data",
+            basedOnFactIds: [],
+          });
+          return;
+        }
+        if (reqIdx === 2) {
+          sendSseToolCall(res, "on-2", "c-on-2", "kb_search", { query: "status header marker" });
+          return;
+        }
+        if (reqIdx === 3) {
+          sendSseToolCall(res, "on-3", "c-on-3", "read_skill", { name: "demo-skill" });
+          return;
+        }
+        if (reqIdx === 4) {
+          sendSseToolCall(res, "on-4", "c-on-4", "web_search", { query: "service-ref" });
+          return;
+        }
+        if (reqIdx === 5) {
+          sendSseToolCall(res, "on-5", "c-on-5", "web_fetch", { url: "https://docs.example.test/ref" });
+          return;
+        }
+        if (reqIdx === 6) {
+          sendSseToolCall(res, "on-6", "c-on-6", "submit_fact", {
+            claim: "Collected KB, skill, search, and fetch reference markers",
+            condition: "All four extension capabilities enabled",
+            rawObservation: "KB_HIT_OK SKILL_OK SEARCH_OK FETCH_OK",
+            untestedVariants: ["POST /ref"],
+            finishStep: true,
+          });
+          return;
+        }
+        sendSseToolCall(res, "on-7", "c-on-7", "stop_task", {
+          outcome: "achieved",
+          summary: "Confirmed KB, skill, web_search, and web_fetch (f001).",
+          supportingFactIds: ["f001"],
+        });
+      });
+      return;
+    }
+    res.writeHead(404);
+    res.end("not found");
+  });
+  await new Promise<void>((resolve) => mockLlm.listen(0, "127.0.0.1", resolve));
+  const mockPort = (mockLlm.address() as AddressInfo).port;
+
+  await writeFile(
+    join(configsDir, "cap-task.local.json"),
+    JSON.stringify({
+      taskId: "cap-task",
+      objective: "Verify capability toggles",
+      target: { name: "local", endpoints: ["http://127.0.0.1:8080"] },
+      sandbox: { image: "fake" },
+      budget: { maxWallTimeSec: 60, stepBashBudget: 10 },
+    }),
+    "utf8",
+  );
+  await writeFile(
+    join(configsDir, "cap-model.local.json"),
+    JSON.stringify({
+      profileId: "cap-profile",
+      mode: "custom",
+      provider: "mock-cap",
+      modelId: "cap-model",
+      api: "openai-completions",
+      baseUrl: `http://127.0.0.1:${mockPort}/v1`,
+      contextWindow: 32000,
+      maxTokens: 1024,
+    }),
+    "utf8",
+  );
+
+  const mockFetchImpl: typeof fetch = async (input) => {
+    const urlStr = String(input);
+    if (urlStr.startsWith("https://search.example.test/api")) {
+      return new Response(
+        JSON.stringify({
+          results: [{ title: "SEARCH_OK Ref", url: "https://docs.example.test/ref", snippet: "Mock search hit" }],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    }
+    if (urlStr === "https://docs.example.test/ref") {
+      return new Response("<h1>FETCH_OK</h1><p>Reference document body.</p>", {
+        status: 200,
+        headers: { "content-type": "text/html; charset=utf-8" },
+      });
+    }
+    return new Response("not found", { status: 404 });
+  };
+
+  const handle = await startUiServer({
+    host: "127.0.0.1",
+    port: 0,
+    runsDir,
+    configsDir,
+    envFile,
+    fetchImpl: mockFetchImpl,
+    createSandbox: async (_runId, hostWorkspaceDir) => ({
+      containerId: "fake-cap-container",
+      hostWorkspaceDir,
+      containerWorkspaceDir: "/workspace",
+      config: { image: "fake" },
+      execBash: async (command) => ({
+        command,
+        stdout: "OK\n",
+        stderr: "",
+        combinedOutput: "OK\n",
+        exitCode: 0,
+        timedOut: false,
+        durationMs: 5,
+      }),
+      dispose: async () => {},
+    }),
+  });
+
+  async function waitForStatus(runId: string, targets: string[]) {
+    for (let i = 0; i < 120; i += 1) {
+      const r = await fetch(handle.url + "/api/runs/" + encodeURIComponent(runId));
+      if (r.status === 200) {
+        const j = (await r.json()) as {
+          status: string;
+          traceEvents: Array<{
+            type: string;
+            toolName?: string;
+            capabilities?: { kb: boolean; skills: boolean; webFetch: boolean; webSearch: boolean };
+          }>;
+        };
+        if (targets.includes(j.status)) return j;
+      }
+      await new Promise((res) => setTimeout(res, 25));
+    }
+    throw new Error(`Timed out waiting for ${runId} in ${targets.join(",")}`);
+  }
+
+  try {
+    // 1. Default capabilities are all OFF
+    const initCapRes = await fetch(handle.url + "/api/capabilities");
+    assert.equal(initCapRes.status, 200);
+    const initCap = (await initCapRes.json()) as {
+      resolved: {
+        kb: { enabled: boolean };
+        skills: { enabled: boolean };
+        webFetch: { enabled: boolean };
+        webSearch: { enabled: boolean };
+      };
+    };
+    assert.equal(initCap.resolved.kb.enabled, false);
+    assert.equal(initCap.resolved.skills.enabled, false);
+    assert.equal(initCap.resolved.webFetch.enabled, false);
+    assert.equal(initCap.resolved.webSearch.enabled, false);
+
+    // Save project defaults with all 4 enabled
+    const putCapRes = await fetch(handle.url + "/api/capabilities", {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        kb: { enabled: true, dir: kbDir, maxResults: 5 },
+        skills: { enabled: true, dir: skillsDir, allowed: [] },
+        webFetch: { enabled: true, timeoutSec: 15, maxBytes: 65536, allowPrivateHosts: true },
+        webSearch: {
+          enabled: true,
+          provider: "custom_json",
+          customEndpoint: "https://search.example.test/api?q={query}",
+          maxResults: 5,
+          timeoutSec: 15,
+        },
+      }),
+    });
+    assert.equal(putCapRes.status, 200);
+    assert.equal(existsSync(join(configsDir, "capabilities.local.json")), true);
+
+    // 2. KB CRUD + search + traversal rejection
+    const putKb = await fetch(handle.url + "/api/kb/docs", {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        path: "guides/service.md",
+        content: "# Service Guide\n\n## Headers\nCheck status header marker KB_HIT_OK.\n",
+      }),
+    });
+    assert.equal(putKb.status, 200);
+    const readKbRes = await fetch(handle.url + "/api/kb/docs?path=" + encodeURIComponent("guides/service.md"));
+    assert.equal(readKbRes.status, 200);
+    const readKbJson = (await readKbRes.json()) as { content: string };
+    assert.ok(readKbJson.content.includes("KB_HIT_OK"));
+
+    const searchKbRes = await fetch(handle.url + "/api/kb/search?q=" + encodeURIComponent("status header marker"));
+    assert.equal(searchKbRes.status, 200);
+    const searchKbJson = (await searchKbRes.json()) as { hits: Array<{ relPath: string }> };
+    assert.ok(searchKbJson.hits.some((h) => h.relPath === "guides/service.md"));
+
+    const badKb = await fetch(handle.url + "/api/kb/docs?path=" + encodeURIComponent("../escape.md"));
+    assert.equal(badKb.status, 400);
+
+    await fetch(handle.url + "/api/kb/docs", {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ path: "temp.md", content: "# Temp" }),
+    });
+    const delKb = await fetch(handle.url + "/api/kb/docs?path=temp.md", { method: "DELETE" });
+    assert.equal(delKb.status, 200);
+
+    // 3. Skills CRUD
+    const putSkill = await fetch(handle.url + "/api/skills/demo-skill", {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        content: "---\nname: demo-skill\ndescription: Demo skill description\n---\n\n# Demo Skill\nSKILL_OK\n",
+      }),
+    });
+    assert.equal(putSkill.status, 200);
+    const listSkillsRes = await fetch(handle.url + "/api/skills");
+    assert.equal(listSkillsRes.status, 200);
+    const listSkillsJson = (await listSkillsRes.json()) as { skills: Array<{ name: string }> };
+    assert.ok(listSkillsJson.skills.some((s) => s.name === "demo-skill"));
+
+    const readSkillRes = await fetch(handle.url + "/api/skills?name=demo-skill");
+    assert.equal(readSkillRes.status, 200);
+    assert.ok(((await readSkillRes.json()) as { content: string }).content.includes("SKILL_OK"));
+
+    await fetch(handle.url + "/api/skills/temp-skill", {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ content: "# Temp" }),
+    });
+    const delSkill = await fetch(handle.url + "/api/skills/temp-skill", { method: "DELETE" });
+    assert.equal(delSkill.status, 200);
+
+    // 4. Launch V1 run inheriting all 4 capabilities ON
+    scenario = "cap_on";
+    reqIdx = 0;
+    capturedPayloads.length = 0;
+    const startOn = await fetch(handle.url + "/api/runs/start", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        arch: "v1",
+        taskFile: "cap-task.local.json",
+        modelFile: "cap-model.local.json",
+        runId: "cap-on-v1",
+      }),
+    });
+    assert.equal(startOn.status, 202);
+    const onDetail = await waitForStatus("cap-on-v1", ["achieved"]);
+
+    // Decide keeps strictly 2 tools and sees # Available Capabilities + demo-skill
+    assert.deepEqual(capturedPayloads[0]?.tools, ["plan_step", "stop_task"]);
+    assert.ok(capturedPayloads[0]?.text.includes("# Available Capabilities"));
+    assert.ok(capturedPayloads[0]?.text.includes("demo-skill"));
+
+    // Execute sees all 8 tools
+    assert.deepEqual(capturedPayloads[1]?.tools, [
+      "bash",
+      "kb_read",
+      "kb_search",
+      "query_graph",
+      "read_skill",
+      "submit_fact",
+      "web_fetch",
+      "web_search",
+    ]);
+    assert.ok(capturedPayloads[2]?.text.includes("KB_HIT_OK"));
+    assert.ok(capturedPayloads[3]?.text.includes("SKILL_OK"));
+    assert.ok(capturedPayloads[4]?.text.includes("SEARCH_OK Ref"));
+    assert.ok(capturedPayloads[5]?.text.includes("FETCH_OK"));
+
+    const onStartEv = onDetail.traceEvents.find((e) => e.type === "run_start");
+    assert.deepEqual(onStartEv?.capabilities, {
+      kb: true,
+      skills: true,
+      webFetch: true,
+      webSearch: true,
+    });
+
+    // 5. Launch V1 run overriding all 4 capabilities OFF
+    scenario = "cap_off";
+    reqIdx = 0;
+    capturedPayloads.length = 0;
+    const startOff = await fetch(handle.url + "/api/runs/start", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        arch: "v1",
+        taskFile: "cap-task.local.json",
+        modelFile: "cap-model.local.json",
+        runId: "cap-off-v1",
+        taskOverrides: {
+          capabilities: { kb: false, skills: false, webFetch: false, webSearch: false },
+        },
+      }),
+    });
+    assert.equal(startOff.status, 202);
+    const offDetail = await waitForStatus("cap-off-v1", ["achieved"]);
+
+    assert.deepEqual(capturedPayloads[0]?.tools, ["plan_step", "stop_task"]);
+    assert.ok(!capturedPayloads[0]?.text.includes("# Available Capabilities"));
+    assert.deepEqual(capturedPayloads[1]?.tools, ["bash", "query_graph", "submit_fact"]);
+    const offStartEv = offDetail.traceEvents.find((e) => e.type === "run_start");
+    assert.deepEqual(offStartEv?.capabilities, {
+      kb: false,
+      skills: false,
+      webFetch: false,
+      webSearch: false,
+    });
+  } finally {
+    await handle.close();
+    mockLlm.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+

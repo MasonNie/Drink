@@ -19,14 +19,14 @@ export function formatOperatorHintMessage(
       `[OPERATOR HINT ${hint.hintId}]`,
       hint.text,
       "",
-      "Incorporate this guidance immediately while staying strictly evidence-grounded. If it redirects work outside the current step scope, submit your observed findings via `submit_fact` with `finishStep: true` so Decide can replan from a clean context.",
+      "Incorporate this guidance immediately while staying strictly evidence-grounded. If the hint provides a concrete reference approach or example, run a faithful minimal control check of it first and record the verbatim observation before adapting or trying custom variants. If it redirects work outside the current step scope, submit your observed findings via `submit_fact` with `finishStep: true` so Decide can replan from a clean context.",
     ].join("\n");
   }
   return [
     `[OPERATOR HINT ${hint.hintId}]`,
     hint.text,
     "",
-    "Incorporate this guidance immediately while staying strictly evidence-grounded.",
+    "Incorporate this guidance immediately while staying strictly evidence-grounded. If the hint provides a concrete reference approach or example, run a faithful minimal control check of it first and record the verbatim observation before adapting or trying custom variants.",
   ].join("\n");
 }
 

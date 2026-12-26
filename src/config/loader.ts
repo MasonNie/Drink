@@ -18,6 +18,7 @@ import type {
   SandboxConfig,
   TaskConfig,
 } from "../types/config.js";
+import { validateCapabilitiesConfig } from "./capabilities.js";
 
 export const DEFAULT_TRUNCATION_CONFIG: Required<OutputTruncationConfig> = {
   enabled: true,
@@ -165,6 +166,9 @@ export function normalizeTaskConfig(raw: TaskConfig): TaskConfig {
       : {}),
   };
 
+  const capabilities =
+    raw.capabilities !== undefined ? validateCapabilitiesConfig(raw.capabilities) : undefined;
+
   return {
     taskId: raw.taskId.trim(),
     objective: raw.objective.trim(),
@@ -175,6 +179,7 @@ export function normalizeTaskConfig(raw: TaskConfig): TaskConfig {
     },
     sandbox,
     budget,
+    ...(capabilities !== undefined ? { capabilities } : {}),
     ...(raw.tags ? { tags: [...raw.tags] } : {}),
   };
 }

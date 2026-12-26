@@ -1,6 +1,11 @@
 #!/usr/bin/env node
 import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
+import {
+  loadProjectCapabilities,
+  mergeCapabilitiesConfig,
+  resolveCapabilitiesConfig,
+} from "./config/capabilities.js";
 import { loadLocalEnv } from "./config/env-store.js";
 import { loadModelProfile, loadTaskConfig, resolveModelProfile } from "./config/loader.js";
 import { runV1 } from "./core/outer-loop.js";
@@ -9,6 +14,7 @@ import { formatCompareReport, formatInspectReport } from "./inspect/formatter.js
 import { computeRunMetrics } from "./inspect/metrics.js";
 import { runBaseline } from "./modes/baseline.js";
 import { readTraceEvents } from "./trace/collector.js";
+import type { CapabilitiesConfig } from "./types/config.js";
 import { startUiServer } from "./ui/server.js";
 
 function getFlag(args: string[], name: string): string | undefined {
@@ -24,7 +30,9 @@ function hasFlag(args: string[], name: string): boolean {
 function printUsage(): void {
   console.log(`Usage:
   drink run-v1       --task <task.json> --model <model_profile.json> [--runs-dir <dir>] [--run-id <id>] [--keep-container] [--overwrite]
+                     [--enable-kb] [--enable-skills] [--enable-webfetch] [--enable-websearch] [--disable-capabilities]
   drink run-baseline --task <task.json> --model <model_profile.json> [--runs-dir <dir>] [--run-id <id>] [--keep-container] [--overwrite]
+                     [--enable-kb] [--enable-skills] [--enable-webfetch] [--enable-websearch] [--disable-capabilities]
   drink inspect      <runDir>
   drink compare      <v1RunDir> <baselineRunDir>
   drink ui           [--port <port>] [--host <host>] [--runs-dir <dir>] [--configs-dir <dir>]`);
@@ -54,8 +62,33 @@ async function main(): Promise<void> {
     const runId = getFlag(args, "--run-id");
     const keepContainer = hasFlag(args, "--keep-container");
     const overwrite = hasFlag(args, "--overwrite");
+    const disableAllCaps = hasFlag(args, "--disable-capabilities");
+    const enableKb = hasFlag(args, "--enable-kb");
+    const enableSkills = hasFlag(args, "--enable-skills");
+    const enableWebFetch = hasFlag(args, "--enable-webfetch");
+    const enableWebSearch = hasFlag(args, "--enable-websearch");
 
-    const task = await loadTaskConfig(taskPath);
+    const loadedTask = await loadTaskConfig(taskPath);
+    const projectCaps = await loadProjectCapabilities("configs");
+    let mergedCaps = mergeCapabilitiesConfig(projectCaps, loadedTask.capabilities);
+    const cliCapOverride: CapabilitiesConfig = {};
+    if (disableAllCaps) {
+      cliCapOverride.kb = { enabled: false };
+      cliCapOverride.skills = { enabled: false };
+      cliCapOverride.webFetch = { enabled: false };
+      cliCapOverride.webSearch = { enabled: false };
+    } else {
+      if (enableKb) cliCapOverride.kb = { enabled: true };
+      if (enableSkills) cliCapOverride.skills = { enabled: true };
+      if (enableWebFetch) cliCapOverride.webFetch = { enabled: true };
+      if (enableWebSearch) cliCapOverride.webSearch = { enabled: true };
+    }
+    mergedCaps = mergeCapabilitiesConfig(mergedCaps, cliCapOverride);
+    const task = {
+      ...loadedTask,
+      capabilities: resolveCapabilitiesConfig(mergedCaps),
+    };
+
     const profile = await loadModelProfile(modelPath);
     const resolvedModel = resolveModelProfile(profile);
 

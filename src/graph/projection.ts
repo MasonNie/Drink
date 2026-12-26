@@ -24,6 +24,7 @@ export function projectGraphForDecide(
   state: Readonly<GraphState>,
   budget: BudgetSnapshot,
   budgetConfig: BudgetConfig,
+  capabilityLines?: readonly string[],
 ): DecideProjection {
   const lines: string[] = [];
 
@@ -39,6 +40,14 @@ export function projectGraphForDecide(
     }
   } else {
     lines.push("- (not initialized)");
+  }
+
+  if (capabilityLines && capabilityLines.length > 0) {
+    lines.push("");
+    lines.push("# Available Capabilities");
+    for (const line of capabilityLines) {
+      lines.push(line);
+    }
   }
 
   lines.push("");

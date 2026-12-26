@@ -31,6 +31,12 @@ export interface TraceRunStartEvent extends TraceEventBase {
   };
   truncationEnabled: boolean;
   truncationMaxLines: number;
+  capabilities?: {
+    kb: boolean;
+    skills: boolean;
+    webFetch: boolean;
+    webSearch: boolean;
+  };
 }
 
 /** Structured LLM call record for cost/context/turn attribution. */
@@ -94,6 +100,8 @@ export interface TraceToolCallEvent extends TraceEventBase {
   toolName: string;
   /** Compact, single-line summary of key arguments (e.g., bash command preview). */
   argsSummary: string;
+  /** Full command or pretty-printed JSON arguments when truncated or multiline relative to argsSummary (capped at 16,384 chars). */
+  argsDetail?: string;
   isError: boolean;
   durationMs: number;
   /** Normalized action signature (populated for `bash` actions). */

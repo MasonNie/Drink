@@ -31,6 +31,7 @@ export interface RunDecideOptions {
   trace: TraceCollector;
   signal?: AbortSignal;
   pauseGate?: PauseGate;
+  capabilityLines?: readonly string[];
 }
 
 /**
@@ -43,6 +44,7 @@ export async function runDecide(opts: RunDecideOptions): Promise<DecideOutcome> 
     opts.graphState,
     opts.budget.snapshot(),
     opts.budgetConfig,
+    opts.capabilityLines,
   );
 
   let capturedDecision: DecideDecision | null = null;

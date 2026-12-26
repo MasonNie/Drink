@@ -1,3 +1,4 @@
+import type { AgentTool } from "@earendil-works/pi-agent-core";
 import {
   formatOperatorHintMessage,
   type OperatorHintRequest,
@@ -78,6 +79,8 @@ export interface RunExecuteOptions {
   signal?: AbortSignal;
   pauseGate?: PauseGate;
   hintChannel?: RunHintChannel;
+  extraTools?: Array<AgentTool<any, any>>;
+  capabilityPromptSection?: string;
   onHintsDelivered?: (
     hints: readonly OperatorHintRequest[],
     ctx: {
@@ -208,9 +211,11 @@ export async function runExecute(opts: RunExecuteOptions): Promise<ExecuteOutcom
     mode: "execute",
     outerRound: opts.step.outerRound,
     stepId: opts.step.stepId,
-    systemPrompt: buildExecuteSystemPrompt(stepBashBudget, stepWrapUpGrace),
+    systemPrompt: opts.capabilityPromptSection
+      ? `${buildExecuteSystemPrompt(stepBashBudget, stepWrapUpGrace)}\n${opts.capabilityPromptSection}`
+      : buildExecuteSystemPrompt(stepBashBudget, stepWrapUpGrace),
     userPrompt: buildExecuteUserPrompt(opts.step, opts.target, opts.graphView),
-    tools: [bashTool, queryGraphTool, submitFactTool],
+    tools: [bashTool, queryGraphTool, submitFactTool, ...(opts.extraTools ?? [])],
     maxTurns: maxStepTurns + stepWrapUpGrace,
     resolvedModel: opts.resolvedModel,
     budget: opts.budget,
@@ -224,7 +229,7 @@ export async function runExecute(opts: RunExecuteOptions): Promise<ExecuteOutcom
           block: true,
           reason: replanTriggered
             ? "Operator requested immediate replanning in Decide: stop exploring and call submit_fact with finishStep=true now."
-            : "CONCLUDE phase active: bash and query_graph are disabled. Call submit_fact with finishStep=true now.",
+            : "CONCLUDE phase active: exploration tools are disabled. Call submit_fact with finishStep=true now.",
         };
       }
       return undefined;
