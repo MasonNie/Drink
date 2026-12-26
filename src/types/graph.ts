@@ -127,6 +127,13 @@ export interface OperatorHintEvent extends GraphEventBase {
   deliveredVia: OperatorHintDelivery;
 }
 
+export interface RunResumedEvent extends GraphEventBase {
+  type: "run_resumed";
+  addedWallTimeSec: number;
+  unlimited: boolean;
+  note?: string;
+}
+
 export interface StopEvent extends GraphEventBase {
   type: "stop";
   reason: StopReasonKind;
@@ -144,6 +151,7 @@ export type GraphEvent =
   | FactRecordedEvent
   | StepCompletedEvent
   | OperatorHintEvent
+  | RunResumedEvent
   | StopEvent;
 
 /** Materialized operator hint node anchored chronologically inside the FGS graph. */

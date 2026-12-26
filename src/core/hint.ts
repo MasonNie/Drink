@@ -35,8 +35,12 @@ export function formatOperatorHintMessage(
  * Consumed cooperatively by Execute/Baseline steering hooks or the outer loop.
  */
 export class RunHintChannel {
-  private counter = 0;
+  private counter: number;
   private queue: OperatorHintRequest[] = [];
+
+  constructor(initialCounter = 0) {
+    this.counter = Math.max(0, Math.floor(initialCounter));
+  }
 
   enqueue(rawText: string, replanNow = false): OperatorHintRequest {
     const text = rawText.trim();

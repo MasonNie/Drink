@@ -358,6 +358,9 @@ test("UI server serves offline HTML with valid JS, lists/inspects live & done ru
       assert.ok(html.includes("btnExportReport"));
       assert.ok(html.includes("btnDockModeAsk"));
       assert.ok(html.includes("btnDockModeHint"));
+      assert.ok(html.includes("btnExtendRun"));
+      assert.ok(html.includes("btnContinueRun"));
+      assert.ok(html.includes("btnContinueUnlimited"));
       assert.ok(!html.includes("fonts.googleapis"));
       assert.ok(!html.includes("cdn.jsdelivr"));
       assert.ok(!html.includes("unpkg.com"));
@@ -2032,3 +2035,366 @@ test("UI exports structured Markdown report and serves isolated sidecar Q&A chat
   }
 });
 
+test("UI supports unlimited wall time, live +10m extension, timeout CONCLUDE save, and in-place V1 resume from graph + workspace", async () => {
+  const root = await mkdtemp(join(tmpdir(), "drink-ui-resume-"));
+  const runsDir = join(root, "runs");
+  const configsDir = join(root, "configs");
+  const envFile = join(root, ".env.local");
+  await mkdir(runsDir, { recursive: true });
+  await mkdir(configsDir, { recursive: true });
+
+  const capturedBodies: string[] = [];
+  let reqIdx = 0;
+  let bashDelayMs = 1150;
+  let toolStarted = false;
+  let releaseTool: () => void = () => {};
+  let toolGate: Promise<void> | null = null;
+  let scenario: "timeout_resume" | "extend_live" = "timeout_resume";
+
+  function sendSseToolCall(
+    res: import("node:http").ServerResponse,
+    id: string,
+    callId: string,
+    name: string,
+    args: Record<string, unknown>,
+  ) {
+    const chunks = [
+      {
+        id,
+        object: "chat.completion.chunk",
+        created: Math.floor(Date.now() / 1000),
+        model: "resume-model",
+        choices: [
+          {
+            index: 0,
+            delta: {
+              role: "assistant",
+              tool_calls: [{ index: 0, id: callId, type: "function", function: { name, arguments: "" } }],
+            },
+            finish_reason: null,
+          },
+        ],
+      },
+      {
+        id,
+        object: "chat.completion.chunk",
+        created: Math.floor(Date.now() / 1000),
+        model: "resume-model",
+        choices: [
+          {
+            index: 0,
+            delta: { tool_calls: [{ index: 0, function: { arguments: JSON.stringify(args) } }] },
+            finish_reason: null,
+          },
+        ],
+      },
+      {
+        id,
+        object: "chat.completion.chunk",
+        created: Math.floor(Date.now() / 1000),
+        model: "resume-model",
+        choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }],
+        usage: { prompt_tokens: 15, completion_tokens: 6, total_tokens: 21 },
+      },
+    ];
+    for (const c of chunks) res.write(`data: ${JSON.stringify(c)}\n\n`);
+    res.end("data: [DONE]\n\n");
+  }
+
+  function sendSseText(res: import("node:http").ServerResponse, id: string, text: string) {
+    const chunks = [
+      {
+        id,
+        object: "chat.completion.chunk",
+        created: Math.floor(Date.now() / 1000),
+        model: "resume-model",
+        choices: [{ index: 0, delta: { role: "assistant", content: text }, finish_reason: null }],
+      },
+      {
+        id,
+        object: "chat.completion.chunk",
+        created: Math.floor(Date.now() / 1000),
+        model: "resume-model",
+        choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
+        usage: { prompt_tokens: 12, completion_tokens: 3, total_tokens: 15 },
+      },
+    ];
+    for (const c of chunks) res.write(`data: ${JSON.stringify(c)}\n\n`);
+    res.end("data: [DONE]\n\n");
+  }
+
+  const mockLlm = createServer((req, res) => {
+    if (req.url === "/v1/chat/completions" && req.method === "POST") {
+      const chunks: Buffer[] = [];
+      req.on("data", (c: Buffer) => chunks.push(c));
+      req.on("end", () => {
+        const bodyStr = Buffer.concat(chunks).toString("utf8");
+        capturedBodies.push(bodyStr);
+        reqIdx += 1;
+        res.writeHead(200, { "content-type": "text/event-stream; charset=utf-8" });
+
+        if (scenario === "extend_live") {
+          if (reqIdx === 1) {
+            sendSseToolCall(res, "e-1", "call-e1", "bash", { command: "echo hold" });
+            return;
+          }
+          sendSseText(res, `e-${reqIdx}`, "EXTEND_DONE");
+          return;
+        }
+
+        // timeout_resume scenario (V1):
+        // 1: Decide R1 -> plan_step s001
+        // 2: Execute s001 -> bash #1 (takes 1150ms > maxWallTimeSec=1, writes marker.txt)
+        // 3: Execute s001 CONCLUDE (preserved on wall timeout!) -> submit_fact(f001)
+        // --- stopped budget_exceeded ---
+        // --- resumed via POST /continue ---
+        // 4: Decide R2 -> sees f001 + Operator Hint [h001] -> plan_step s002
+        // 5: Execute s002 -> bash #2 (reads marker.txt)
+        // 6: Execute s002 -> submit_fact(f002, finishStep: true)
+        // 7: Decide R3 -> stop_task(achieved) citing f002
+        if (reqIdx === 1) {
+          sendSseToolCall(res, "t-1", "call-t1", "plan_step", {
+            objective: "Probe /step1",
+            hypothesis: "Start initial check",
+            basedOnFactIds: [],
+          });
+          return;
+        }
+        if (reqIdx === 2) {
+          sendSseToolCall(res, "t-2", "call-t2", "bash", { command: "echo saved-before-timeout" });
+          return;
+        }
+        if (reqIdx === 3) {
+          sendSseToolCall(res, "t-3", "call-t3", "submit_fact", {
+            claim: "Partial finding saved during wall-timeout conclude",
+            condition: "GET /step1 unauthenticated",
+            rawObservation: "echo saved-before-timeout returned OK",
+            untestedVariants: ["GET /step2 endpoint"],
+            finishStep: true,
+          });
+          return;
+        }
+        if (reqIdx === 4) {
+          sendSseToolCall(res, "t-4", "call-t4", "plan_step", {
+            objective: "Verify persisted workspace marker",
+            hypothesis: "Resume from f001 and operator hint",
+            basedOnFactIds: ["f001"],
+          });
+          return;
+        }
+        if (reqIdx === 5) {
+          sendSseToolCall(res, "t-5", "call-t5", "bash", { command: "cat /workspace/marker.txt" });
+          return;
+        }
+        if (reqIdx === 6) {
+          sendSseToolCall(res, "t-6", "call-t6", "submit_fact", {
+            claim: "Resumed step read marker.txt from existing workspace",
+            condition: "cat /workspace/marker.txt after resume",
+            rawObservation: "MARKER=KEPT",
+            untestedVariants: ["other workspace files"],
+            finishStep: true,
+          });
+          return;
+        }
+        sendSseToolCall(res, `t-${reqIdx}`, `call-t${reqIdx}`, "stop_task", {
+          outcome: "achieved",
+          summary: "Resumed cleanly and confirmed MARKER=KEPT",
+          supportingFactIds: ["f002"],
+        });
+      });
+      return;
+    }
+    res.writeHead(404);
+    res.end("not found");
+  });
+  await new Promise<void>((resolve) => mockLlm.listen(0, "127.0.0.1", resolve));
+  const mockPort = (mockLlm.address() as AddressInfo).port;
+
+  await writeFile(
+    join(configsDir, "resume-task.local.json"),
+    JSON.stringify({
+      taskId: "resume-task",
+      objective: "Verify timeout conclude and in-place resume",
+      target: { name: "local", endpoints: ["http://127.0.0.1:8080"] },
+      sandbox: { image: "fake" },
+      budget: { maxWallTimeSec: 1, stepBashBudget: 10 },
+    }),
+    "utf8",
+  );
+  await writeFile(
+    join(configsDir, "resume-model.local.json"),
+    JSON.stringify({
+      profileId: "resume-profile",
+      mode: "custom",
+      provider: "mock-resume",
+      modelId: "resume-model",
+      api: "openai-completions",
+      baseUrl: `http://127.0.0.1:${mockPort}/v1`,
+      contextWindow: 32000,
+      maxTokens: 1024,
+    }),
+    "utf8",
+  );
+
+  const handle = await startUiServer({
+    host: "127.0.0.1",
+    port: 0,
+    runsDir,
+    configsDir,
+    envFile,
+    createSandbox: async (_runId, hostWorkspaceDir) => ({
+      containerId: "fake-resume-container",
+      hostWorkspaceDir,
+      containerWorkspaceDir: "/workspace",
+      config: { image: "fake" },
+      execBash: async (command) => {
+        toolStarted = true;
+        if (toolGate) {
+          await toolGate;
+        } else if (bashDelayMs > 0) {
+          await new Promise((r) => setTimeout(r, bashDelayMs));
+        }
+        const markerPath = join(hostWorkspaceDir, "marker.txt");
+        if (command.includes("saved-before-timeout")) {
+          await writeFile(markerPath, "MARKER=KEPT\n", "utf8");
+        }
+        const out = command.includes("marker.txt")
+          ? await readFile(markerPath, "utf8")
+          : "OK\n";
+        return {
+          command,
+          stdout: out,
+          stderr: "",
+          combinedOutput: out,
+          exitCode: 0,
+          timedOut: false,
+          durationMs: 10,
+        };
+      },
+      dispose: async () => {},
+    }),
+  });
+
+  async function waitForStatus(runId: string, targets: string[]) {
+    for (let i = 0; i < 120; i += 1) {
+      const r = await fetch(handle.url + "/api/runs/" + encodeURIComponent(runId));
+      if (r.status === 200) {
+        const j = (await r.json()) as {
+          status: string;
+          liveProgress: { maxWallTimeSec: number | null; isRunning: boolean };
+          graphEvents: Array<{ type: string; factId?: string; stepId?: string }>;
+          traceEvents: Array<{ type: string }>;
+        };
+        if (targets.includes(j.status)) return j;
+      }
+      await new Promise((res) => setTimeout(res, 25));
+    }
+    throw new Error(`Timed out waiting for ${runId} in ${targets.join(",")}`);
+  }
+
+  try {
+    // 1. Timeout CONCLUDE save -> in-place V1 resume
+    scenario = "timeout_resume";
+    reqIdx = 0;
+    capturedBodies.length = 0;
+    bashDelayMs = 1150;
+    toolGate = null;
+
+    const startRes = await fetch(handle.url + "/api/runs/start", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        arch: "v1",
+        taskFile: "resume-task.local.json",
+        modelFile: "resume-model.local.json",
+        runId: "resume-v1-1",
+      }),
+    });
+    assert.equal(startRes.status, 202);
+
+    const timedOut = await waitForStatus("resume-v1-1", ["budget_exceeded"]);
+    assert.ok(capturedBodies[2]!.includes("[CONCLUDE PHASE]"));
+    assert.ok(capturedBodies[2]!.includes("wall-clock limit reached"));
+    assert.ok(
+      timedOut.graphEvents.some((e) => e.type === "fact_recorded" && e.factId === "f001"),
+      "f001 must be persisted via timeout CONCLUDE before stopping",
+    );
+    assert.equal(existsSync(join(runsDir, "resume-v1-1", "workspace", "marker.txt")), true);
+
+    // Resume in place with +60s and a hint
+    bashDelayMs = 0;
+    const contRes = await fetch(handle.url + "/api/runs/resume-v1-1/continue", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ addWallTimeSec: 60, hint: "Continue from f001" }),
+    });
+    assert.equal(contRes.status, 202);
+
+    const achieved = await waitForStatus("resume-v1-1", ["achieved"]);
+    assert.ok(capturedBodies[3]!.includes("f001"));
+    assert.ok(capturedBodies[3]!.includes("Operator Hint [h001]"));
+    assert.ok(capturedBodies[3]!.includes("Continue from f001"));
+    assert.ok(achieved.graphEvents.some((e) => e.type === "run_resumed"));
+    assert.ok(achieved.graphEvents.some((e) => e.type === "step_planned" && e.stepId === "s002"));
+    assert.ok(achieved.graphEvents.some((e) => e.type === "fact_recorded" && e.factId === "f002"));
+    assert.ok(achieved.traceEvents.some((e) => e.type === "run_resumed"));
+
+    // 2. Live +10m and cancel limit (/extend)
+    scenario = "extend_live";
+    reqIdx = 0;
+    toolStarted = false;
+    toolGate = new Promise<void>((r) => {
+      releaseTool = r;
+    });
+
+    const startExt = await fetch(handle.url + "/api/runs/start", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        arch: "baseline",
+        taskFile: "resume-task.local.json",
+        modelFile: "resume-model.local.json",
+        runId: "extend-run-1",
+        taskOverrides: { maxWallTimeSec: 120 },
+      }),
+    });
+    assert.equal(startExt.status, 202);
+    for (let i = 0; i < 80 && !toolStarted; i += 1) {
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    assert.equal(toolStarted, true);
+
+    const ext1 = await fetch(handle.url + "/api/runs/extend-run-1/extend", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ addSec: 600 }),
+    });
+    assert.equal(ext1.status, 200);
+    const ext1Json = (await ext1.json()) as { maxWallTimeSec: number | null; unlimited: boolean };
+    assert.equal(ext1Json.maxWallTimeSec, 720);
+    assert.equal(ext1Json.unlimited, false);
+
+    const ext2 = await fetch(handle.url + "/api/runs/extend-run-1/extend", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ unlimited: true }),
+    });
+    assert.equal(ext2.status, 200);
+    const ext2Json = (await ext2.json()) as { maxWallTimeSec: number | null; unlimited: boolean };
+    assert.equal(ext2Json.maxWallTimeSec, null);
+    assert.equal(ext2Json.unlimited, true);
+
+    const extDetail = (await (await fetch(handle.url + "/api/runs/extend-run-1")).json()) as {
+      liveProgress: { maxWallTimeSec: number | null };
+    };
+    assert.equal(extDetail.liveProgress.maxWallTimeSec, null);
+
+    releaseTool();
+    await waitForStatus("extend-run-1", ["completed"]);
+  } finally {
+    releaseTool();
+    await handle.close();
+    mockLlm.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});

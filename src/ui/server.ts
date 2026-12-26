@@ -18,6 +18,7 @@ import {
   resolveModelProfile,
   validateModelProfile,
 } from "../config/loader.js";
+import { RunBudgetController } from "../core/budget.js";
 import { RunHintChannel } from "../core/hint.js";
 import { runV1 } from "../core/outer-loop.js";
 import { RunPauseController } from "../core/pause.js";
@@ -241,6 +242,15 @@ function parsePositiveNumber(raw: unknown, field: string): number | undefined {
   const n = typeof raw === "number" ? raw : Number(raw);
   if (!Number.isFinite(n) || n <= 0) {
     throw new UiHttpError(400, `${field} must be a positive number.`);
+  }
+  return n;
+}
+
+function parseNonNegativeNumber(raw: unknown, field: string): number | undefined {
+  if (raw === undefined || raw === null || raw === "") return undefined;
+  const n = typeof raw === "number" ? raw : Number(raw);
+  if (!Number.isFinite(n) || n < 0) {
+    throw new UiHttpError(400, `${field} must be a non-negative number (0 = unlimited).`);
   }
   return n;
 }
@@ -694,7 +704,7 @@ export async function startUiServer(opts?: UiServerOptions): Promise<UiServerHan
         const ov = rawBody.taskOverrides;
         if (ov && typeof ov === "object") {
           const overrideEndpoints = parseEndpoints(ov.endpoints);
-          const maxWallTimeSec = parsePositiveNumber(ov.maxWallTimeSec, "maxWallTimeSec");
+          const maxWallTimeSec = parseNonNegativeNumber(ov.maxWallTimeSec, "maxWallTimeSec");
           const stepBashBudget = parsePositiveNumber(ov.stepBashBudget, "stepBashBudget");
           const commandTimeoutSec = parsePositiveNumber(ov.commandTimeoutSec, "commandTimeoutSec");
           const overrideTaskId =
@@ -796,6 +806,7 @@ export async function startUiServer(opts?: UiServerOptions): Promise<UiServerHan
         const controller = new AbortController();
         const pauseController = new RunPauseController();
         const hintChannel = new RunHintChannel();
+        const budgetController = new RunBudgetController(task.budget.maxWallTimeSec === 0);
         const info: ActiveRunInfo = {
           runId: requestedRunId,
           arch,
@@ -803,6 +814,7 @@ export async function startUiServer(opts?: UiServerOptions): Promise<UiServerHan
           controller,
           pauseController,
           hintChannel,
+          budgetController,
           taskId: task.taskId,
           modelProfileId: resolvedModel.profileId,
           provider: resolvedModel.model.provider,
@@ -818,6 +830,10 @@ export async function startUiServer(opts?: UiServerOptions): Promise<UiServerHan
           signal: controller.signal,
           pauseGate: pauseController,
           hintChannel,
+          budgetController,
+          onBudgetReady: (tracker: NonNullable<ActiveRunInfo["budgetTracker"]>) => {
+            info.budgetTracker = tracker;
+          },
           ...(opts?.createSandbox ? { createSandbox: opts.createSandbox } : {}),
         };
 
@@ -1046,6 +1062,152 @@ export async function startUiServer(opts?: UiServerOptions): Promise<UiServerHan
         const ref = parsedUrl.searchParams.get("ref") ?? "";
         const result = await readSpilledOutput(runsDir, runId, ref);
         sendJson(res, 200, result);
+        return;
+      }
+
+      const extendMatch = pathname.match(/^\/api\/runs\/([^/]+)\/extend$/);
+      if (method === "POST" && extendMatch) {
+        const runId = decodeURIComponent(extendMatch[1]!);
+        if (!isSafeRunId(runId)) {
+          throw new UiHttpError(400, "Invalid runId.");
+        }
+        const active = activeRuns.get(runId);
+        if (!active || !active.budgetController) {
+          throw new UiHttpError(404, `No active UI-managed run found for ${runId}.`);
+        }
+        const body = (await readJsonBody(req)) as { addSec?: unknown; unlimited?: unknown };
+        if (body.unlimited === true) {
+          active.budgetController.setUnlimitedWallTime();
+          sendJson(res, 200, { runId, maxWallTimeSec: null, unlimited: true });
+          return;
+        }
+        const addSec = body.addSec === undefined ? 600 : Number(body.addSec);
+        if (!Number.isFinite(addSec) || addSec <= 0 || addSec > 86_400) {
+          throw new UiHttpError(400, "addSec must be a positive number <= 86400.");
+        }
+        active.budgetController.extendWallTime(addSec);
+        const effMax = active.budgetTracker?.getEffectiveMaxWallTimeSec();
+        sendJson(res, 200, {
+          runId,
+          addedSec: Math.floor(addSec),
+          maxWallTimeSec: effMax ?? null,
+          unlimited: false,
+        });
+        return;
+      }
+
+      const continueMatch = pathname.match(/^\/api\/runs\/([^/]+)\/continue$/);
+      if (method === "POST" && continueMatch) {
+        const runId = decodeURIComponent(continueMatch[1]!);
+        if (!isSafeRunId(runId)) {
+          throw new UiHttpError(400, "Invalid runId.");
+        }
+        if (activeRuns.has(runId)) {
+          throw new UiHttpError(409, `Run is already running: ${runId}`);
+        }
+        const detail = await loadRunDetail(runsDir, runId, activeRuns);
+        const graphPath = join(resolve(runsDir), runId, "graph.jsonl");
+        if (detail.arch !== "v1" || !existsSync(graphPath)) {
+          throw new UiHttpError(
+            400,
+            "Only V1 runs with persisted graph.jsonl can be resumed in place.",
+          );
+        }
+        const body = (await readJsonBody(req)) as {
+          addWallTimeSec?: unknown;
+          unlimited?: unknown;
+          modelFile?: unknown;
+          hint?: unknown;
+        };
+        const unlimited = Boolean(body.unlimited) || body.addWallTimeSec === 0;
+        let addWallTimeSec = 900;
+        if (!unlimited && body.addWallTimeSec !== undefined) {
+          const parsed = Number(body.addWallTimeSec);
+          if (!Number.isFinite(parsed) || parsed <= 0 || parsed > 86_400) {
+            throw new UiHttpError(400, "addWallTimeSec must be a positive number <= 86400 (or 0 for unlimited).");
+          }
+          addWallTimeSec = Math.floor(parsed);
+        }
+        const requestedModelFile =
+          typeof body.modelFile === "string" && body.modelFile.trim()
+            ? body.modelFile.trim()
+            : undefined;
+        const { resolved: resolvedModel } = await resolveSidecarModel(
+          configsDir,
+          envFile,
+          detail,
+          requestedModelFile,
+        );
+
+        let task: TaskConfig;
+        if (detail.snapshot?.task) {
+          task = normalizeTaskConfig(structuredClone(detail.snapshot.task));
+        } else if (detail.graphState?.goal) {
+          task = normalizeTaskConfig({
+            taskId: detail.graphState.goal.taskId,
+            objective: detail.graphState.goal.objective,
+            target: detail.graphState.goal.target,
+            sandbox: {},
+            budget: {},
+          });
+        } else {
+          throw new UiHttpError(400, "Cannot reconstruct task config for resume.");
+        }
+
+        const controller = new AbortController();
+        const pauseController = new RunPauseController();
+        const hintChannel = new RunHintChannel(detail.graphState?.hintOrder.length ?? 0);
+        if (typeof body.hint === "string" && body.hint.trim()) {
+          try {
+            hintChannel.enqueue(body.hint, false);
+          } catch (err) {
+            throw new UiHttpError(400, err instanceof Error ? err.message : String(err));
+          }
+        }
+        const budgetController = new RunBudgetController(unlimited);
+        const info: ActiveRunInfo = {
+          runId,
+          arch: "v1",
+          startedAtMs: Date.now(),
+          controller,
+          pauseController,
+          hintChannel,
+          budgetController,
+          taskId: task.taskId,
+          modelProfileId: resolvedModel.profileId,
+          provider: resolvedModel.model.provider,
+          modelId: resolvedModel.model.id,
+        };
+        activeRuns.set(runId, info);
+
+        runV1(task, resolvedModel, {
+          runsDir,
+          runId,
+          resume: true,
+          resumeAddWallTimeSec: unlimited ? 0 : addWallTimeSec,
+          resumeUnlimited: unlimited,
+          signal: controller.signal,
+          pauseGate: pauseController,
+          hintChannel,
+          budgetController,
+          onBudgetReady: (tracker) => {
+            info.budgetTracker = tracker;
+          },
+          ...(opts?.createSandbox ? { createSandbox: opts.createSandbox } : {}),
+        })
+          .catch((err) => {
+            info.error = err instanceof Error ? err.message : String(err);
+          })
+          .finally(() => {
+            activeRuns.delete(runId);
+          });
+
+        sendJson(res, 202, {
+          runId,
+          status: "resumed",
+          unlimited,
+          addWallTimeSec: unlimited ? 0 : addWallTimeSec,
+        });
         return;
       }
 

@@ -3,7 +3,7 @@ import { join, resolve } from "node:path";
 import type { ResolvedModelConfig, TaskConfig } from "../types/config.js";
 import type { StopReasonKind } from "../types/graph.js";
 import type { RunResult, SandboxExecutor } from "../types/runtime.js";
-import { DefaultBudgetTracker } from "../core/budget.js";
+import { DefaultBudgetTracker, type RunBudgetController } from "../core/budget.js";
 import { formatOperatorHintMessage, type RunHintChannel } from "../core/hint.js";
 import type { PauseGate } from "../core/pause.js";
 import { prepareRunDir } from "../core/run-dir.js";
@@ -59,6 +59,8 @@ export interface RunBaselineOptions {
   signal?: AbortSignal;
   pauseGate?: PauseGate;
   hintChannel?: RunHintChannel;
+  budgetController?: RunBudgetController;
+  onBudgetReady?: (budget: DefaultBudgetTracker) => void;
   /** Optional sandbox factory override for testing. */
   createSandbox?: (runId: string, hostWorkspaceDir: string) => Promise<SandboxExecutor>;
 }
@@ -105,7 +107,12 @@ export async function runBaseline(
     "utf8",
   );
 
-  const budget = new DefaultBudgetTracker(task.budget, startedAtMs, options?.pauseGate);
+  const budget = new DefaultBudgetTracker(task.budget, {
+    startedAtMs,
+    ...(options?.pauseGate ? { pauseGate: options.pauseGate } : {}),
+    ...(options?.budgetController ? { controller: options.budgetController } : {}),
+  });
+  options?.onBudgetReady?.(budget);
   const trace = new TraceCollector(tracePath, runId, "baseline");
   const sessionSeenSignatures = new Map<string, string>();
   const maxBaselineTurns =

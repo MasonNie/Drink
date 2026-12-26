@@ -46,12 +46,14 @@ function buildExecuteSystemPrompt(stepBashBudget: number, stepWrapUpGrace: numbe
 function buildConcludePrompt(
   stepBashCalls: number,
   stepWrapUpGrace: number,
-  reason: "budget" | "operator_replan" = "budget",
+  reason: "budget" | "operator_replan" | "wall_timeout" = "budget",
 ): string {
   const lead =
     reason === "operator_replan"
       ? `An operator hint requested immediate replanning in Decide after ${stepBashCalls} bash call(s). Stop exploring this step now.`
-      : `Exploration ended after ${stepBashCalls} bash call(s) with unrecorded findings in this step.`;
+      : reason === "wall_timeout"
+        ? `Global budget or wall-clock limit reached after ${stepBashCalls} bash call(s). Stop exploring immediately and save your observed findings before stopping.`
+        : `Exploration ended after ${stepBashCalls} bash call(s) with unrecorded findings in this step.`;
   return [
     `[CONCLUDE PHASE]`,
     lead,
@@ -160,7 +162,8 @@ export async function runExecute(opts: RunExecuteOptions): Promise<ExecuteOutcom
   let concludeTurnsUsed = 0;
   let stepFinishedExplicitly = false;
   let replanTriggered = false;
-  let concludeReason: "budget" | "operator_replan" = "budget";
+  let concludeReason: "budget" | "operator_replan" | "wall_timeout" = "budget";
+  let concludeGraceLimit = stepWrapUpGrace;
 
   const consumeReplanHintsIfPending = async (): Promise<boolean> => {
     if (replanTriggered) return true;
@@ -270,7 +273,7 @@ export async function runExecute(opts: RunExecuteOptions): Promise<ExecuteOutcom
     onTurnComplete: async ({ turnsUsed, turnToolCalls, lastAssistantMessage }) => {
       if (
         stepFinishedExplicitly ||
-        opts.budget.isHardSafetyExceeded() ||
+        (opts.budget.isTokenCapExceeded?.() ?? false) ||
         lastAssistantMessage?.stopReason === "error" ||
         lastAssistantMessage?.stopReason === "aborted"
       ) {
@@ -279,7 +282,7 @@ export async function runExecute(opts: RunExecuteOptions): Promise<ExecuteOutcom
 
       if (inConcludePhase) {
         concludeTurnsUsed += 1;
-        if (bashCallsSinceLastFact === 0 || concludeTurnsUsed >= stepWrapUpGrace) {
+        if (bashCallsSinceLastFact === 0 || concludeTurnsUsed >= concludeGraceLimit) {
           return "end";
         }
         return "continue";
@@ -293,15 +296,20 @@ export async function runExecute(opts: RunExecuteOptions): Promise<ExecuteOutcom
         return "end";
       }
 
+      const runBudgetHit = opts.budget.isRunBudgetExceeded();
       const shouldStopExploring =
+        runBudgetHit ||
         stepBashCalls >= stepBashBudget ||
         turnsUsed >= maxStepTurns ||
-        opts.budget.isBashBudgetExceeded() ||
         turnToolCalls === 0;
 
       if (shouldStopExploring) {
         if (bashCallsSinceLastFact > 0 && stepWrapUpGrace > 0) {
           inConcludePhase = true;
+          if (runBudgetHit) {
+            concludeReason = "wall_timeout";
+            concludeGraceLimit = 1;
+          }
           return "continue";
         }
         return "end";

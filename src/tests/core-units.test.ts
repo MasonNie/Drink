@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import type { Usage } from "@earendil-works/pi-ai";
 import { normalizeTaskConfig, resolveModelProfile, validateModelProfile } from "../config/loader.js";
-import { DefaultBudgetTracker } from "../core/budget.js";
+import { DefaultBudgetTracker, RunBudgetController } from "../core/budget.js";
 import { RunHintChannel } from "../core/hint.js";
 import { RunPauseController } from "../core/pause.js";
 import { projectGraphForDecide } from "../graph/projection.js";
@@ -951,3 +951,95 @@ test("RunHintChannel, graph hint projection prefix stability, and metrics/report
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("maxWallTimeSec=0 unlimited, RunBudgetController extension, and segmented resumed wallTimeMs", () => {
+  // normalizeTaskConfig accepts 0 and rejects negative maxWallTimeSec
+  const unlimitedTask = normalizeTaskConfig({
+    taskId: "unlim",
+    objective: "Run without wall cap",
+    target: { name: "svc", endpoints: ["http://127.0.0.1:8080"] },
+    sandbox: { image: "fake" },
+    budget: { maxWallTimeSec: 0 },
+  });
+  assert.equal(unlimitedTask.budget.maxWallTimeSec, 0);
+  assert.throws(
+    () =>
+      normalizeTaskConfig({
+        taskId: "neg",
+        objective: "Bad wall cap",
+        target: { name: "svc", endpoints: ["http://127.0.0.1:8080"] },
+        sandbox: { image: "fake" },
+        budget: { maxWallTimeSec: -5 },
+      }),
+    /maxWallTimeSec/,
+  );
+
+  const ctrl = new RunBudgetController(false);
+  const now = Date.now();
+  const tracker = new DefaultBudgetTracker(
+    { maxWallTimeSec: 10 },
+    { startedAtMs: now - 12_000, controller: ctrl, priorActiveElapsedMs: 5_000 },
+  );
+  assert.equal(tracker.isWallTimeExceeded(now), true);
+  assert.equal(tracker.getEffectiveMaxWallTimeSec(), 10);
+
+  ctrl.extendWallTime(20);
+  assert.equal(tracker.getEffectiveMaxWallTimeSec(), 30);
+  assert.equal(tracker.isWallTimeExceeded(now), false);
+
+  ctrl.setUnlimitedWallTime();
+  assert.equal(tracker.getEffectiveMaxWallTimeSec(), undefined);
+  assert.equal(tracker.isWallTimeExceeded(now), false);
+
+  // Segmented wallTimeMs excludes idle downtime between run_end and run_resumed
+  const segTrace: TraceEvent[] = [
+    {
+      seq: 1,
+      ts: "2026-12-26T00:00:00.000Z",
+      runId: "seg-1",
+      arch: "v1",
+      type: "run_start",
+      taskId: "t1",
+      modelProfileId: "m1",
+      provider: "p1",
+      modelId: "mod1",
+      budget: { maxWallTimeSec: 5 },
+      truncationEnabled: true,
+      truncationMaxLines: 120,
+    },
+    {
+      seq: 2,
+      ts: "2026-12-26T00:00:05.000Z",
+      runId: "seg-1",
+      arch: "v1",
+      type: "run_end",
+      stopReason: "budget_exceeded",
+      summary: "timeout",
+      metrics: computeRunMetrics([]),
+    },
+    // 10-minute idle gap
+    {
+      seq: 3,
+      ts: "2026-12-26T00:10:05.000Z",
+      runId: "seg-1",
+      arch: "v1",
+      type: "run_resumed",
+      addedWallTimeSec: 60,
+      unlimited: false,
+    },
+    {
+      seq: 4,
+      ts: "2026-12-26T00:10:12.000Z",
+      runId: "seg-1",
+      arch: "v1",
+      type: "run_end",
+      stopReason: "decider_stop",
+      outcome: "achieved",
+      summary: "done",
+      metrics: computeRunMetrics([]),
+    },
+  ];
+  const m = computeRunMetrics(segTrace);
+  assert.equal(m.wallTimeMs, 12_000);
+});
+

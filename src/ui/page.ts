@@ -1423,8 +1423,8 @@ export function renderUiHtml(): string {
             <input id="cfgNotes" type="text" placeholder="可选：目标备注或环境说明" />
           </div>
           <div class="field">
-            <label for="cfgMaxWall">最大墙钟时间（秒）</label>
-            <input id="cfgMaxWall" type="number" min="1" step="1" />
+            <label for="cfgMaxWall">最大墙钟时间（秒，0 = 不限时）</label>
+            <input id="cfgMaxWall" type="number" min="0" step="1" />
           </div>
           <div class="field" id="stepBashField">
             <label for="cfgStepBash">每步 Bash 预算（V1）</label>
@@ -1622,7 +1622,7 @@ export function renderUiHtml(): string {
     var tLen = d.traceEvents ? d.traceEvents.length : 0;
     var cLen = d.chatMessages ? d.chatMessages.length : 0;
     return [
-      d.runId, d.status, lp.currentPhase, lp.elapsedSec, lp.currentStepBashCalls,
+      d.runId, d.status, lp.currentPhase, lp.elapsedSec, lp.maxWallTimeSec == null ? 'inf' : lp.maxWallTimeSec, lp.currentStepBashCalls,
       lp.isPaused ? '1' : '0', lp.pauseWaiting ? '1' : '0',
       lp.pendingHints ? lp.pendingHints.length : 0,
       d.metrics && d.metrics.operatorHintCount ? d.metrics.operatorHintCount : 0,
@@ -2591,7 +2591,9 @@ export function renderUiHtml(): string {
     var html = '';
     for (var j = 0; j < items.length; j++) {
       var e = items[j];
-      if (e.type === 'operator_hint') {
+      if (e.type === 'run_resumed') {
+        html += '<div class="stream-item boundary"><div class="stream-top"><span class="badge running">run_resumed</span><span>' + (e.unlimited ? '不限时续跑' : ('+' + fmtSec(e.addedWallTimeSec) + ' 续跑')) + '</span></div></div>';
+      } else if (e.type === 'operator_hint') {
         var hMode = e.deliveredVia === 'execute_replan'
           ? '切回 Decide 重规划'
           : (e.deliveredVia === 'execute_steering' ? 'Execute 注入' : (e.deliveredVia === 'decide_projection' ? 'Decide 投影' : 'Baseline 注入'));
@@ -2704,7 +2706,7 @@ export function renderUiHtml(): string {
     if (lp.maxWallTimeSec) {
       html += '<div class="progress-wrap"><div class="progress-bar"><div class="progress-fill ' + fillCls + '" style="width:' + wallPct + '%"></div></div><span class="progress-label">' + fmtSec(lp.elapsedSec) + ' / ' + fmtSec(lp.maxWallTimeSec) + '</span></div>';
     } else {
-      html += '<span class="progress-label">' + fmtSec(lp.elapsedSec) + '</span>';
+      html += '<span class="progress-label">' + fmtSec(lp.elapsedSec) + ' · 不限时</span>';
     }
     if (isV1 && lp.isRunning && lp.currentStepId && lp.stepBashBudget) {
       html += '<span class="badge execute">' + escHtml(lp.currentStepId) + ' ' + lp.currentStepBashCalls + '/' + lp.stepBashBudget + '</span>';
@@ -2717,12 +2719,19 @@ export function renderUiHtml(): string {
       html += '<button class="btn" id="btnCloneRun" type="button">复用配置</button>';
     }
     if (lp.isRunning && lp.isManagedByUi) {
+      if (lp.maxWallTimeSec) {
+        html += '<button class="btn" id="btnExtendRun" type="button">+10m</button>';
+        html += '<button class="btn" id="btnExtendUnlimited" type="button">取消限时</button>';
+      }
       if (lp.isPaused) {
         html += '<button class="btn btn-primary" id="btnResumeRun" type="button">继续运行</button>';
       } else {
         html += '<button class="btn" id="btnPauseRun" type="button">暂停</button>';
       }
       html += '<button class="btn btn-danger" id="btnAbortRun" type="button">中止运行</button>';
+    } else if (!lp.isRunning && isV1 && d.graphState && d.graphState.goal) {
+      html += '<button class="btn btn-primary" id="btnContinueRun" type="button">续跑 +15m</button>';
+      html += '<button class="btn" id="btnContinueUnlimited" type="button">不限时续跑</button>';
     }
     if (!lp.isManagedByUi) {
       html += '<button class="btn btn-danger" id="btnDeleteRun" type="button">删除记录</button>';
@@ -2959,6 +2968,62 @@ export function renderUiHtml(): string {
       });
     }
 
+    var extendBtn = document.getElementById('btnExtendRun');
+    if (extendBtn) {
+      extendBtn.addEventListener('click', function () {
+        extendBtn.disabled = true;
+        fetchJson('/api/runs/' + encodeURIComponent(d.runId) + '/extend', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ addSec: 600 })
+        })
+          .then(function () { refreshAll(); })
+          .catch(function (err) { alert('延时失败: ' + err.message); extendBtn.disabled = false; });
+      });
+    }
+
+    var extendUnlimBtn = document.getElementById('btnExtendUnlimited');
+    if (extendUnlimBtn) {
+      extendUnlimBtn.addEventListener('click', function () {
+        extendUnlimBtn.disabled = true;
+        fetchJson('/api/runs/' + encodeURIComponent(d.runId) + '/extend', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ unlimited: true })
+        })
+          .then(function () { refreshAll(); })
+          .catch(function (err) { alert('取消限时失败: ' + err.message); extendUnlimBtn.disabled = false; });
+      });
+    }
+
+    var continueBtn = document.getElementById('btnContinueRun');
+    if (continueBtn) {
+      continueBtn.addEventListener('click', function () {
+        continueBtn.disabled = true;
+        fetchJson('/api/runs/' + encodeURIComponent(d.runId) + '/continue', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ addWallTimeSec: 900 })
+        })
+          .then(function () { state.lastDetailSig = ''; refreshAll(); })
+          .catch(function (err) { alert('续跑失败: ' + err.message); continueBtn.disabled = false; });
+      });
+    }
+
+    var continueUnlimBtn = document.getElementById('btnContinueUnlimited');
+    if (continueUnlimBtn) {
+      continueUnlimBtn.addEventListener('click', function () {
+        continueUnlimBtn.disabled = true;
+        fetchJson('/api/runs/' + encodeURIComponent(d.runId) + '/continue', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ unlimited: true })
+        })
+          .then(function () { state.lastDetailSig = ''; refreshAll(); })
+          .catch(function (err) { alert('不限时续跑失败: ' + err.message); continueUnlimBtn.disabled = false; });
+      });
+    }
+
     var pauseBtn = document.getElementById('btnPauseRun');
     if (pauseBtn) {
       pauseBtn.addEventListener('click', function () {
@@ -3174,7 +3239,7 @@ export function renderUiHtml(): string {
     document.getElementById('cfgEndpoints').value = (tgt.endpoints || []).join('\n');
     document.getElementById('cfgObjective').value = t.objective || '';
     document.getElementById('cfgNotes').value = tgt.notes || '';
-    document.getElementById('cfgMaxWall').value = bg.maxWallTimeSec || 900;
+    document.getElementById('cfgMaxWall').value = bg.maxWallTimeSec != null ? bg.maxWallTimeSec : 900;
     document.getElementById('cfgStepBash').value = bg.stepBashBudget || 15;
     document.getElementById('cfgSandboxImage').value = sb.image || 'drink-kali-slim:latest';
     document.getElementById('cfgCmdTimeout').value = sb.commandTimeoutSec || 90;
@@ -3274,7 +3339,7 @@ export function renderUiHtml(): string {
         document.getElementById('cfgEndpoints').value = (tgt.endpoints || []).join('\n');
         document.getElementById('cfgObjective').value = st.objective || '';
         document.getElementById('cfgNotes').value = tgt.notes || '';
-        document.getElementById('cfgMaxWall').value = bg.maxWallTimeSec || 900;
+        document.getElementById('cfgMaxWall').value = bg.maxWallTimeSec != null ? bg.maxWallTimeSec : 900;
         document.getElementById('cfgStepBash').value = bg.stepBashBudget || 15;
         document.getElementById('cfgSandboxImage').value = sb.image || 'drink-kali-slim:latest';
         document.getElementById('cfgCmdTimeout').value = sb.commandTimeoutSec || 90;
@@ -3679,7 +3744,7 @@ export function renderUiHtml(): string {
 
       html += '<div class="cfg-section-title">预算控制</div>';
       html += '<div class="form-grid">';
-      html += '<div class="field"><label for="tMaxWall">maxWallTimeSec（秒，默认 900）</label><input id="tMaxWall" type="number" min="1" value="' + escHtml(bg.maxWallTimeSec != null ? bg.maxWallTimeSec : 900) + '" /></div>';
+      html += '<div class="field"><label for="tMaxWall">maxWallTimeSec（秒，0 = 不限时）</label><input id="tMaxWall" type="number" min="0" value="' + escHtml(bg.maxWallTimeSec != null ? bg.maxWallTimeSec : 900) + '" /></div>';
       html += '<div class="field"><label for="tStepBash">stepBashBudget（V1 每步预算，默认 15）</label><input id="tStepBash" type="number" min="1" value="' + escHtml(bg.stepBashBudget != null ? bg.stepBashBudget : 15) + '" /></div>';
       html += '<div class="field"><label for="tMaxBash">maxTotalBashCalls（留空不限）</label><input id="tMaxBash" type="number" min="1" value="' + escHtml(bg.maxTotalBashCalls != null ? bg.maxTotalBashCalls : '') + '" placeholder="留空不限" /></div>';
       html += '<div class="field"><label for="tMaxRounds">maxOuterRounds（留空不限）</label><input id="tMaxRounds" type="number" min="1" value="' + escHtml(bg.maxOuterRounds != null ? bg.maxOuterRounds : '') + '" placeholder="留空不限" /></div>';
@@ -3731,7 +3796,7 @@ export function renderUiHtml(): string {
     var notes = document.getElementById('tNotes').value.trim();
     var tags = document.getElementById('tTags').value.split(',').map(function (s) { return s.trim(); }).filter(Boolean);
     var budget = {
-      maxWallTimeSec: Number(document.getElementById('tMaxWall').value || 900),
+      maxWallTimeSec: document.getElementById('tMaxWall').value !== '' ? Number(document.getElementById('tMaxWall').value) : 900,
       stepBashBudget: Number(document.getElementById('tStepBash').value || 15)
     };
     var maxBash = document.getElementById('tMaxBash').value.trim();
@@ -4270,7 +4335,7 @@ export function renderUiHtml(): string {
         endpoints: document.getElementById('cfgEndpoints').value,
         objective: document.getElementById('cfgObjective').value,
         notes: document.getElementById('cfgNotes').value,
-        maxWallTimeSec: document.getElementById('cfgMaxWall').value ? Number(document.getElementById('cfgMaxWall').value) : undefined,
+        maxWallTimeSec: document.getElementById('cfgMaxWall').value !== '' ? Number(document.getElementById('cfgMaxWall').value) : undefined,
         stepBashBudget: document.getElementById('cfgStepBash').value ? Number(document.getElementById('cfgStepBash').value) : undefined,
         commandTimeoutSec: document.getElementById('cfgCmdTimeout').value ? Number(document.getElementById('cfgCmdTimeout').value) : undefined,
         sandboxImage: document.getElementById('cfgSandboxImage').value.trim() || undefined

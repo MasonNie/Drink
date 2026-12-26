@@ -15,6 +15,7 @@ export type GraphEventInput =
   | Omit<Extract<GraphEvent, { type: "fact_recorded" }>, "seq" | "ts" | "runId">
   | Omit<Extract<GraphEvent, { type: "step_completed" }>, "seq" | "ts" | "runId">
   | Omit<Extract<GraphEvent, { type: "operator_hint" }>, "seq" | "ts" | "runId">
+  | Omit<Extract<GraphEvent, { type: "run_resumed" }>, "seq" | "ts" | "runId">
   | Omit<Extract<GraphEvent, { type: "stop" }>, "seq" | "ts" | "runId">;
 
 export function createEmptyGraphState(runId: string): GraphState {
@@ -126,6 +127,10 @@ export function applyGraphEvent(state: GraphState, event: GraphEvent): GraphStat
       if (!state.hintOrder.includes(event.hintId)) {
         state.hintOrder.push(event.hintId);
       }
+      break;
+    }
+    case "run_resumed": {
+      state.stop = null;
       break;
     }
     case "stop": {

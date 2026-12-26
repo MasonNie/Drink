@@ -65,6 +65,8 @@ export interface SandboxExecutor {
 export interface BudgetSnapshot {
   startedAtMs: number;
   elapsedMs: number;
+  /** Effective current wall-clock limit in seconds (undefined when unlimited). */
+  maxWallTimeSec?: number;
   outerRounds: number;
   totalBashCalls: number;
   totalTokens: number;
@@ -78,6 +80,7 @@ export interface BudgetTracker {
   recordOuterRound(): void;
   snapshot(): BudgetSnapshot;
   isBashBudgetExceeded(): boolean;
+  isTokenCapExceeded?(): boolean;
   isHardSafetyExceeded(): boolean;
   isRunBudgetExceeded(): boolean;
   isOuterRoundLimitReached(): boolean;

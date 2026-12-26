@@ -154,9 +154,12 @@ export function projectGraphForDecide(
   } else {
     lines.push(`- bashCalls: ${budget.totalBashCalls}`);
   }
-  lines.push(
-    `- elapsedSec: ${elapsedSec}${budgetConfig.maxWallTimeSec ? `/${budgetConfig.maxWallTimeSec}` : ""}`,
-  );
+  const effWall =
+    budget.maxWallTimeSec ??
+    (budgetConfig.maxWallTimeSec && budgetConfig.maxWallTimeSec > 0
+      ? budgetConfig.maxWallTimeSec
+      : undefined);
+  lines.push(`- elapsedSec: ${elapsedSec}${effWall !== undefined ? `/${effWall}` : " (unlimited)"}`);
   if (budgetConfig.maxTotalTokens && budgetConfig.maxTotalTokens > 0) {
     const remainingTokens = Math.max(0, budgetConfig.maxTotalTokens - budget.totalTokens);
     lines.push(

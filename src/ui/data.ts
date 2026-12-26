@@ -8,6 +8,7 @@ import {
   type SecretStatusEntry,
 } from "../config/env-store.js";
 import { DEFAULT_TRUNCATION_CONFIG } from "../config/loader.js";
+import type { DefaultBudgetTracker, RunBudgetController } from "../core/budget.js";
 import type { OperatorHintRequest, RunHintChannel } from "../core/hint.js";
 import type { RunPauseController } from "../core/pause.js";
 import { reduceGraph } from "../graph/store.js";
@@ -45,6 +46,8 @@ export interface ActiveRunInfo {
   controller: AbortController;
   pauseController?: RunPauseController;
   hintChannel?: RunHintChannel;
+  budgetController?: RunBudgetController;
+  budgetTracker?: DefaultBudgetTracker;
   taskId: string;
   modelProfileId: string;
   provider: string;
@@ -592,14 +595,23 @@ export async function listRuns(
     const graphEvents = hasGraph ? await readJsonlSafe<GraphEvent>(graphPath) : [];
     const snapshot = hasSnap ? await readJsonFileSafe<UiTaskSnapshot>(snapPath) : null;
     const runStart = traceEvents.find((e): e is TraceRunStartEvent => e.type === "run_start");
-    const runEnd = [...traceEvents].reverse().find((e): e is TraceRunEndEvent => e.type === "run_end");
+    let lastEndIdx = -1;
+    let lastResumeIdx = -1;
+    for (let i = 0; i < traceEvents.length; i += 1) {
+      if (traceEvents[i]!.type === "run_end") lastEndIdx = i;
+      if (traceEvents[i]!.type === "run_resumed") lastResumeIdx = i;
+    }
+    const runEnd =
+      lastEndIdx >= 0 && lastEndIdx > lastResumeIdx
+        ? (traceEvents[lastEndIdx] as TraceRunEndEvent)
+        : undefined;
     const graphState = graphEvents.length > 0 ? reduceGraph(runId, graphEvents) : null;
     const stopEv = graphState?.stop ?? null;
 
     const isManagedByUi = activeInfo !== undefined;
     const cliLooksRunning =
       !isManagedByUi &&
-      runStart !== undefined &&
+      (runStart !== undefined || lastResumeIdx >= 0) &&
       runEnd === undefined &&
       stopEv === null &&
       latestMtimeMs > 0 &&
@@ -611,11 +623,16 @@ export async function listRuns(
 
     const arch: RunArchitecture | "unknown" =
       runStart?.arch ?? snapshot?.arch ?? activeInfo?.arch ?? (hasGraph ? "v1" : "unknown");
-    const stopReason = runEnd?.stopReason ?? stopEv?.reason;
-    const outcome = runEnd?.outcome ?? stopEv?.outcome;
+    const stopReason = isRunning ? undefined : (runEnd?.stopReason ?? stopEv?.reason);
+    const outcome = isRunning ? undefined : (runEnd?.outcome ?? stopEv?.outcome);
     const status = deriveStatus(isRunning, isPaused, stopReason, outcome);
     const { startedAtMs, updatedAtMs } = getRunTimestamps(traceEvents, latestMtimeMs, activeInfo);
-    const wallTimeMsOverride = isRunning ? Math.max(0, nowMs - startedAtMs - pausedMs) : undefined;
+    const wallTimeMsOverride =
+      isRunning && activeInfo?.budgetTracker
+        ? activeInfo.budgetTracker.snapshot().elapsedMs
+        : isRunning
+          ? Math.max(0, nowMs - startedAtMs - pausedMs)
+          : undefined;
     const metrics = computeRunMetrics(
       traceEvents,
       graphEvents.length > 0 ? graphEvents : undefined,
@@ -634,8 +651,11 @@ export async function listRuns(
         : activeInfo
           ? `${activeInfo.provider}/${activeInfo.modelId}`
           : "unknown";
-    const maxWallTimeSec =
-      runStart?.budget.maxWallTimeSec ?? snapshot?.task.budget.maxWallTimeSec ?? null;
+    const rawWall =
+      isRunning && activeInfo?.budgetTracker
+        ? activeInfo.budgetTracker.getEffectiveMaxWallTimeSec()
+        : (snapshot?.task.budget.maxWallTimeSec ?? runStart?.budget.maxWallTimeSec);
+    const maxWallTimeSec = rawWall && rawWall > 0 ? rawWall : null;
 
     summaries.push({
       runId,
@@ -717,14 +737,23 @@ export async function loadRunDetail(
   ]);
 
   const runStart = traceEvents.find((e): e is TraceRunStartEvent => e.type === "run_start");
-  const runEnd = [...traceEvents].reverse().find((e): e is TraceRunEndEvent => e.type === "run_end");
+  let lastEndIdx = -1;
+  let lastResumeIdx = -1;
+  for (let i = 0; i < traceEvents.length; i += 1) {
+    if (traceEvents[i]!.type === "run_end") lastEndIdx = i;
+    if (traceEvents[i]!.type === "run_resumed") lastResumeIdx = i;
+  }
+  const runEnd =
+    lastEndIdx >= 0 && lastEndIdx > lastResumeIdx
+      ? (traceEvents[lastEndIdx] as TraceRunEndEvent)
+      : undefined;
   const graphState = graphEvents.length > 0 ? reduceGraph(runId, graphEvents) : null;
   const stopEv = graphState?.stop ?? null;
 
   const isManagedByUi = activeInfo !== undefined;
   const cliLooksRunning =
     !isManagedByUi &&
-    runStart !== undefined &&
+    (runStart !== undefined || lastResumeIdx >= 0) &&
     runEnd === undefined &&
     stopEv === null &&
     latestMtimeMs > 0 &&
@@ -737,11 +766,16 @@ export async function loadRunDetail(
 
   const arch: RunArchitecture | "unknown" =
     runStart?.arch ?? snapshot?.arch ?? summary?.arch ?? activeInfo?.arch ?? (hasGraph ? "v1" : "unknown");
-  const stopReason = runEnd?.stopReason ?? stopEv?.reason ?? summary?.stopReason;
-  const outcome = runEnd?.outcome ?? stopEv?.outcome ?? summary?.outcome;
+  const stopReason = isRunning ? undefined : (runEnd?.stopReason ?? stopEv?.reason ?? summary?.stopReason);
+  const outcome = isRunning ? undefined : (runEnd?.outcome ?? stopEv?.outcome ?? summary?.outcome);
   const status = deriveStatus(isRunning, isPaused, stopReason, outcome);
   const { startedAtMs, lastEventTs } = getRunTimestamps(traceEvents, latestMtimeMs, activeInfo);
-  const wallTimeMsOverride = isRunning ? Math.max(0, nowMs - startedAtMs - pausedMs) : undefined;
+  const wallTimeMsOverride =
+    isRunning && activeInfo?.budgetTracker
+      ? activeInfo.budgetTracker.snapshot().elapsedMs
+      : isRunning
+        ? Math.max(0, nowMs - startedAtMs - pausedMs)
+        : undefined;
   const metrics = computeRunMetrics(
     traceEvents,
     graphEvents.length > 0 ? graphEvents : undefined,
@@ -753,11 +787,14 @@ export async function loadRunDetail(
     : phaseInfo.currentPhase;
 
   const stepBashBudget =
-    runStart?.budget.stepBashBudget ?? snapshot?.task.budget.stepBashBudget ?? null;
+    snapshot?.task.budget.stepBashBudget ?? runStart?.budget.stepBashBudget ?? null;
   const maxTotalBashCalls =
-    runStart?.budget.maxTotalBashCalls ?? snapshot?.task.budget.maxTotalBashCalls ?? null;
-  const maxWallTimeSec =
-    runStart?.budget.maxWallTimeSec ?? snapshot?.task.budget.maxWallTimeSec ?? null;
+    snapshot?.task.budget.maxTotalBashCalls ?? runStart?.budget.maxTotalBashCalls ?? null;
+  const rawWall =
+    isRunning && activeInfo?.budgetTracker
+      ? activeInfo.budgetTracker.getEffectiveMaxWallTimeSec()
+      : (snapshot?.task.budget.maxWallTimeSec ?? runStart?.budget.maxWallTimeSec);
+  const maxWallTimeSec = rawWall && rawWall > 0 ? rawWall : null;
 
   return {
     runId,

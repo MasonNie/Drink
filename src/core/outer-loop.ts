@@ -1,20 +1,21 @@
-import { writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { mkdir, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import type { ResolvedModelConfig, TaskConfig } from "../types/config.js";
+import type { BudgetConfig, ResolvedModelConfig, TaskConfig } from "../types/config.js";
 import type { DeciderOutcome, StepNode, StopReasonKind } from "../types/graph.js";
 import type { RunResult, SandboxExecutor } from "../types/runtime.js";
 import { DEFAULT_TRUNCATION_CONFIG } from "../config/loader.js";
-import { GraphStore } from "../graph/store.js";
+import { GraphStore, readGraphEvents } from "../graph/store.js";
 import { computeRunMetrics } from "../inspect/metrics.js";
 import { runDecide } from "../modes/decide.js";
 import { runExecute } from "../modes/execute.js";
 import { DockerSandboxExecutor } from "../sandbox/docker.js";
-import { TraceCollector } from "../trace/collector.js";
-import { DefaultBudgetTracker } from "./budget.js";
+import { readTraceEvents, TraceCollector } from "../trace/collector.js";
+import { DefaultBudgetTracker, type RunBudgetController } from "./budget.js";
 import type { OperatorHintRequest, RunHintChannel } from "./hint.js";
 import type { PauseGate } from "./pause.js";
 import { prepareRunDir } from "./run-dir.js";
-import type { OperatorHintDelivery, TraceMode } from "../types/trace.js";
+import type { OperatorHintDelivery, TraceMode, TraceRunEndEvent } from "../types/trace.js";
 
 export interface RunV1Options {
   runsDir?: string;
@@ -24,6 +25,11 @@ export interface RunV1Options {
   signal?: AbortSignal;
   pauseGate?: PauseGate;
   hintChannel?: RunHintChannel;
+  budgetController?: RunBudgetController;
+  resume?: boolean;
+  resumeAddWallTimeSec?: number;
+  resumeUnlimited?: boolean;
+  onBudgetReady?: (budget: DefaultBudgetTracker) => void;
   /** Optional sandbox factory override for testing. */
   createSandbox?: (runId: string, hostWorkspaceDir: string) => Promise<SandboxExecutor>;
 }
@@ -31,6 +37,7 @@ export interface RunV1Options {
 /**
  * Minimal Cairn_Y-style V1 outer loop: `Decide -> Execute -> append events`.
  * Normal stop signals are strictly: `decider_stop` and `budget_exceeded`.
+ * Supports seamless in-place resume from persisted `graph.jsonl` + `workspace/`.
  * Always appends a terminal `stop` event to `graph.jsonl` and `run_end` to `trace.jsonl`.
  */
 export async function runV1(
@@ -43,14 +50,92 @@ export async function runV1(
   const runId = options?.runId ?? `${task.taskId}-v1-${stamp}`;
   const runsRoot = resolve(options?.runsDir ?? "runs");
   const runDir = join(runsRoot, runId);
-  const workspaceDir = await prepareRunDir(runDir, options?.overwrite);
   const graphPath = join(runDir, "graph.jsonl");
   const tracePath = join(runDir, "trace.jsonl");
+  const isResume = Boolean(options?.resume);
+
+  let workspaceDir: string;
+  let existingGraphEvents: Awaited<ReturnType<typeof readGraphEvents>> = [];
+  let existingTraceEvents: Awaited<ReturnType<typeof readTraceEvents>> = [];
+  if (isResume) {
+    if (!existsSync(graphPath)) {
+      throw new Error(`Cannot resume run "${runId}": missing graph.jsonl at ${graphPath}`);
+    }
+    workspaceDir = join(runDir, "workspace");
+    await mkdir(workspaceDir, { recursive: true });
+    existingGraphEvents = await readGraphEvents(graphPath);
+    existingTraceEvents = existsSync(tracePath) ? await readTraceEvents(tracePath) : [];
+  } else {
+    workspaceDir = await prepareRunDir(runDir, options?.overwrite);
+  }
 
   const effectiveSandboxCfg =
     options?.keepContainer !== undefined
       ? { ...task.sandbox, keepContainer: options.keepContainer }
       : task.sandbox;
+
+  const graph = new GraphStore(graphPath, runId, existingGraphEvents);
+  const trace = new TraceCollector(tracePath, runId, "v1", existingTraceEvents);
+  const goalId = graph.getState().goal?.goalId ?? "g001";
+
+  let effectiveBudget: BudgetConfig = { ...task.budget };
+  let priorActiveElapsedMs = 0;
+  let priorOuterRounds = 0;
+  let priorTotalBashCalls = 0;
+  let priorTotalTokens = 0;
+  let resumedAddedWallTimeSec = 0;
+  let resumedUnlimited = false;
+
+  if (isResume) {
+    const lastRunEnd = [...existingTraceEvents]
+      .reverse()
+      .find((e): e is TraceRunEndEvent => e.type === "run_end");
+    const priorMetrics = computeRunMetrics(existingTraceEvents, existingGraphEvents);
+    priorActiveElapsedMs = lastRunEnd?.metrics.wallTimeMs ?? priorMetrics.wallTimeMs;
+    priorTotalBashCalls = priorMetrics.totalBashCalls;
+    priorTotalTokens = trace.getCumulativeTokens();
+    const gState = graph.getState();
+    for (const sid of gState.stepOrder) {
+      priorOuterRounds = Math.max(priorOuterRounds, gState.steps[sid]?.outerRound ?? 0);
+    }
+    for (const ev of existingTraceEvents) {
+      if (ev.type === "llm_call" || ev.type === "round_boundary") {
+        priorOuterRounds = Math.max(priorOuterRounds, ev.outerRound);
+      }
+    }
+    priorOuterRounds = Math.max(priorOuterRounds, gState.stop?.outerRoundsCompleted ?? 0);
+
+    if (options?.resumeUnlimited || options?.resumeAddWallTimeSec === 0) {
+      effectiveBudget.maxWallTimeSec = 0;
+      resumedUnlimited = true;
+      options?.budgetController?.setUnlimitedWallTime();
+    } else {
+      const addSec =
+        options?.resumeAddWallTimeSec && options.resumeAddWallTimeSec > 0
+          ? Math.floor(options.resumeAddWallTimeSec)
+          : 900;
+      resumedAddedWallTimeSec = addSec;
+      effectiveBudget.maxWallTimeSec = Math.ceil(priorActiveElapsedMs / 1000) + addSec;
+    }
+    if (
+      effectiveBudget.maxOuterRounds !== undefined &&
+      priorOuterRounds >= effectiveBudget.maxOuterRounds
+    ) {
+      delete effectiveBudget.maxOuterRounds;
+    }
+    if (
+      effectiveBudget.maxTotalBashCalls !== undefined &&
+      priorTotalBashCalls >= effectiveBudget.maxTotalBashCalls
+    ) {
+      delete effectiveBudget.maxTotalBashCalls;
+    }
+    if (
+      effectiveBudget.maxTotalTokens !== undefined &&
+      priorTotalTokens >= effectiveBudget.maxTotalTokens
+    ) {
+      delete effectiveBudget.maxTotalTokens;
+    }
+  }
 
   await writeFile(
     join(runDir, "task.snapshot.json"),
@@ -58,7 +143,7 @@ export async function runV1(
       {
         runId,
         arch: "v1",
-        task: { ...task, sandbox: effectiveSandboxCfg },
+        task: { ...task, sandbox: effectiveSandboxCfg, budget: effectiveBudget },
         modelProfile: {
           profileId: resolvedModel.profileId,
           provider: resolvedModel.model.provider,
@@ -71,10 +156,16 @@ export async function runV1(
     "utf8",
   );
 
-  const budget = new DefaultBudgetTracker(task.budget, startedAtMs, options?.pauseGate);
-  const graph = new GraphStore(graphPath, runId);
-  const trace = new TraceCollector(tracePath, runId, "v1");
-  const goalId = "g001";
+  const budget = new DefaultBudgetTracker(effectiveBudget, {
+    startedAtMs,
+    ...(options?.pauseGate ? { pauseGate: options.pauseGate } : {}),
+    ...(options?.budgetController ? { controller: options.budgetController } : {}),
+    priorActiveElapsedMs,
+    priorOuterRounds,
+    priorTotalBashCalls,
+    priorTotalTokens,
+  });
+  options?.onBudgetReady?.(budget);
 
   let sandbox: SandboxExecutor | undefined;
   let stopReason: StopReasonKind = "budget_exceeded";
@@ -87,46 +178,61 @@ export async function runV1(
       ? await options.createSandbox(runId, workspaceDir)
       : await DockerSandboxExecutor.create(runId, workspaceDir, effectiveSandboxCfg);
 
-    await graph.append({
-      type: "goal_init",
-      goalId,
-      taskId: task.taskId,
-      objective: task.objective,
-      target: task.target,
-    });
+    if (isResume) {
+      await graph.append({
+        type: "run_resumed",
+        addedWallTimeSec: resumedAddedWallTimeSec,
+        unlimited: resumedUnlimited,
+      });
+      await trace.emit({
+        type: "run_resumed",
+        addedWallTimeSec: resumedAddedWallTimeSec,
+        unlimited: resumedUnlimited,
+      });
+    } else {
+      await graph.append({
+        type: "goal_init",
+        goalId,
+        taskId: task.taskId,
+        objective: task.objective,
+        target: task.target,
+      });
 
-    await trace.emit({
-      type: "run_start",
-      taskId: task.taskId,
-      modelProfileId: resolvedModel.profileId,
-      provider: resolvedModel.model.provider,
-      modelId: resolvedModel.model.id,
-      budget: {
-        ...(task.budget.maxTotalBashCalls !== undefined
-          ? { maxTotalBashCalls: task.budget.maxTotalBashCalls }
-          : {}),
-        ...(task.budget.maxOuterRounds !== undefined
-          ? { maxOuterRounds: task.budget.maxOuterRounds }
-          : {}),
-        ...(task.budget.stepBashBudget !== undefined
-          ? { stepBashBudget: task.budget.stepBashBudget }
-          : {}),
-        ...(task.budget.stepWrapUpGrace !== undefined
-          ? { stepWrapUpGrace: task.budget.stepWrapUpGrace }
-          : {}),
-        ...(task.budget.maxStepTurns !== undefined ? { maxStepTurns: task.budget.maxStepTurns } : {}),
-        ...(task.budget.maxWallTimeSec !== undefined
-          ? { maxWallTimeSec: task.budget.maxWallTimeSec }
-          : {}),
-        ...(task.budget.maxTotalTokens !== undefined
-          ? { maxTotalTokens: task.budget.maxTotalTokens }
-          : {}),
-      },
-      truncationEnabled:
-        effectiveSandboxCfg.truncation?.enabled ?? DEFAULT_TRUNCATION_CONFIG.enabled,
-      truncationMaxLines:
-        effectiveSandboxCfg.truncation?.maxLines ?? DEFAULT_TRUNCATION_CONFIG.maxLines,
-    });
+      await trace.emit({
+        type: "run_start",
+        taskId: task.taskId,
+        modelProfileId: resolvedModel.profileId,
+        provider: resolvedModel.model.provider,
+        modelId: resolvedModel.model.id,
+        budget: {
+          ...(effectiveBudget.maxTotalBashCalls !== undefined
+            ? { maxTotalBashCalls: effectiveBudget.maxTotalBashCalls }
+            : {}),
+          ...(effectiveBudget.maxOuterRounds !== undefined
+            ? { maxOuterRounds: effectiveBudget.maxOuterRounds }
+            : {}),
+          ...(effectiveBudget.stepBashBudget !== undefined
+            ? { stepBashBudget: effectiveBudget.stepBashBudget }
+            : {}),
+          ...(effectiveBudget.stepWrapUpGrace !== undefined
+            ? { stepWrapUpGrace: effectiveBudget.stepWrapUpGrace }
+            : {}),
+          ...(effectiveBudget.maxStepTurns !== undefined
+            ? { maxStepTurns: effectiveBudget.maxStepTurns }
+            : {}),
+          ...(effectiveBudget.maxWallTimeSec !== undefined
+            ? { maxWallTimeSec: effectiveBudget.maxWallTimeSec }
+            : {}),
+          ...(effectiveBudget.maxTotalTokens !== undefined
+            ? { maxTotalTokens: effectiveBudget.maxTotalTokens }
+            : {}),
+        },
+        truncationEnabled:
+          effectiveSandboxCfg.truncation?.enabled ?? DEFAULT_TRUNCATION_CONFIG.enabled,
+        truncationMaxLines:
+          effectiveSandboxCfg.truncation?.maxLines ?? DEFAULT_TRUNCATION_CONFIG.maxLines,
+      });
+    }
 
     const persistHints = async (
       hints: readonly OperatorHintRequest[],

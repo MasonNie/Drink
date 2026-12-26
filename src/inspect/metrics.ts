@@ -145,11 +145,29 @@ export function computeRunMetrics(
 
   let wallTimeMs = wallTimeMsOverride ?? 0;
   if (wallTimeMsOverride === undefined && traceEvents.length >= 2) {
-    const firstTs = Date.parse(traceEvents[0]!.ts);
-    const lastTs = Date.parse(traceEvents[traceEvents.length - 1]!.ts);
-    if (!Number.isNaN(firstTs) && !Number.isNaN(lastTs)) {
-      wallTimeMs = Math.max(0, lastTs - firstTs);
+    let segStartMs: number | null = null;
+    let totalActiveMs = 0;
+    for (const ev of traceEvents) {
+      const ts = Date.parse(ev.ts);
+      if (Number.isNaN(ts)) continue;
+      if (ev.type === "run_start" || ev.type === "run_resumed") {
+        if (segStartMs === null) segStartMs = ts;
+      } else if (ev.type === "run_end") {
+        if (segStartMs !== null) {
+          totalActiveMs += Math.max(0, ts - segStartMs);
+          segStartMs = null;
+        }
+      } else if (segStartMs === null) {
+        segStartMs = ts;
+      }
     }
+    if (segStartMs !== null) {
+      const lastTs = Date.parse(traceEvents[traceEvents.length - 1]!.ts);
+      if (!Number.isNaN(lastTs)) {
+        totalActiveMs += Math.max(0, lastTs - segStartMs);
+      }
+    }
+    wallTimeMs = totalActiveMs;
   }
 
   return {

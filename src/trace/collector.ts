@@ -102,10 +102,30 @@ export class TraceCollector implements TraceSink {
   private writeQueue: Promise<void> = Promise.resolve();
   private lastRequestStats: PendingLlmCallStats | null = null;
 
-  constructor(filePath: string, runId: string, arch: RunArchitecture) {
+  constructor(
+    filePath: string,
+    runId: string,
+    arch: RunArchitecture,
+    initialEvents: readonly TraceEvent[] = [],
+  ) {
     this.filePath = filePath;
     this.runId = runId;
     this.arch = arch;
+    let sumTokens = 0;
+    let lastCum: number | undefined;
+    for (const ev of initialEvents) {
+      this.events.push(ev);
+      if (ev.seq > this.seq) this.seq = ev.seq;
+      if (ev.type === "llm_call") {
+        sumTokens += effectiveTokens(ev.usage);
+        if (typeof ev.cumulativeTotalTokens === "number") {
+          lastCum = ev.cumulativeTotalTokens;
+        }
+      } else if (ev.type === "round_boundary" && typeof ev.cumulativeTotalTokens === "number") {
+        lastCum = ev.cumulativeTotalTokens;
+      }
+    }
+    this.cumulativeTotalTokens = lastCum !== undefined ? Math.max(lastCum, sumTokens) : sumTokens;
   }
 
   getCumulativeTokens(): number {

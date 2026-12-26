@@ -191,6 +191,13 @@ export interface RunMetrics {
   wallTimeMs: number;
 }
 
+export interface TraceRunResumedEvent extends TraceEventBase {
+  type: "run_resumed";
+  addedWallTimeSec: number;
+  unlimited: boolean;
+  note?: string;
+}
+
 export interface TraceRunEndEvent extends TraceEventBase {
   type: "run_end";
   stopReason: StopReasonKind;
@@ -206,6 +213,7 @@ export type TraceEvent =
   | TraceToolCallEvent
   | TraceOperatorHintEvent
   | TraceRoundBoundaryEvent
+  | TraceRunResumedEvent
   | TraceRunEndEvent;
 
 /** Distributive input shape accepted by TraceSink.emit() (server-assigned envelope fields omitted). */
@@ -215,4 +223,5 @@ export type TraceEventInput =
   | Omit<TraceToolCallEvent, "seq" | "ts" | "runId" | "arch">
   | Omit<TraceOperatorHintEvent, "seq" | "ts" | "runId" | "arch">
   | Omit<TraceRoundBoundaryEvent, "seq" | "ts" | "runId" | "arch">
+  | Omit<TraceRunResumedEvent, "seq" | "ts" | "runId" | "arch">
   | Omit<TraceRunEndEvent, "seq" | "ts" | "runId" | "arch">;

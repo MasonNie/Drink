@@ -101,7 +101,6 @@ export function normalizeTaskConfig(raw: TaskConfig): TaskConfig {
     throw new Error("Invalid task config: budget must be an object when specified");
   }
   const positiveOptionalFields: Array<keyof BudgetConfig> = [
-    "maxWallTimeSec",
     "maxTotalBashCalls",
     "maxOuterRounds",
     "maxTotalTokens",
@@ -115,6 +114,16 @@ export function normalizeTaskConfig(raw: TaskConfig): TaskConfig {
     if (val !== undefined && (typeof val !== "number" || val <= 0)) {
       throw new Error(`Invalid task config: budget.${field} must be > 0 when specified`);
     }
+  }
+  if (
+    rawBudget.maxWallTimeSec !== undefined &&
+    (typeof rawBudget.maxWallTimeSec !== "number" ||
+      !Number.isFinite(rawBudget.maxWallTimeSec) ||
+      rawBudget.maxWallTimeSec < 0)
+  ) {
+    throw new Error(
+      "Invalid task config: budget.maxWallTimeSec must be >= 0 when specified (0 = unlimited)",
+    );
   }
   if (
     rawBudget.stepWrapUpGrace !== undefined &&
