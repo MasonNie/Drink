@@ -54,11 +54,24 @@ export const DEFAULT_SANDBOX_CONFIG: Required<
 };
 
 export const DEFAULT_BUDGET_CONFIG: Required<
-  Pick<BudgetConfig, "maxDecideTurns" | "maxStepTurns" | "maxBaselineTurns">
+  Pick<
+    BudgetConfig,
+    | "maxTotalBashCalls"
+    | "maxOuterRounds"
+    | "stepBashBudget"
+    | "stepWrapUpGrace"
+    | "maxDecideTurns"
+    | "maxStepTurns"
+    | "maxWallTimeSec"
+  >
 > = {
+  maxTotalBashCalls: 80,
+  maxOuterRounds: 12,
+  stepBashBudget: 8,
+  stepWrapUpGrace: 2,
   maxDecideTurns: 3,
   maxStepTurns: 15,
-  maxBaselineTurns: 40,
+  maxWallTimeSec: 900,
 };
 
 export function normalizeTruncationConfig(
@@ -95,8 +108,17 @@ export function normalizeTaskConfig(raw: TaskConfig): TaskConfig {
   if (!raw.budget || typeof raw.budget !== "object") {
     throw new Error("Invalid task config: budget is required");
   }
-  if (typeof raw.budget.maxTotalTokens !== "number" || raw.budget.maxTotalTokens <= 0) {
-    throw new Error("Invalid task config: budget.maxTotalTokens must be > 0");
+  if (raw.budget.maxTotalTokens !== undefined && (typeof raw.budget.maxTotalTokens !== "number" || raw.budget.maxTotalTokens <= 0)) {
+    throw new Error("Invalid task config: budget.maxTotalTokens must be > 0 when specified");
+  }
+  if (raw.budget.maxTotalBashCalls !== undefined && (typeof raw.budget.maxTotalBashCalls !== "number" || raw.budget.maxTotalBashCalls <= 0)) {
+    throw new Error("Invalid task config: budget.maxTotalBashCalls must be > 0 when specified");
+  }
+  if (raw.budget.stepBashBudget !== undefined && (typeof raw.budget.stepBashBudget !== "number" || raw.budget.stepBashBudget <= 0)) {
+    throw new Error("Invalid task config: budget.stepBashBudget must be > 0 when specified");
+  }
+  if (raw.budget.stepWrapUpGrace !== undefined && (typeof raw.budget.stepWrapUpGrace !== "number" || raw.budget.stepWrapUpGrace < 0)) {
+    throw new Error("Invalid task config: budget.stepWrapUpGrace must be >= 0 when specified");
   }
   if (typeof raw.budget.maxOuterRounds !== "number" || raw.budget.maxOuterRounds <= 0) {
     throw new Error("Invalid task config: budget.maxOuterRounds must be > 0");
@@ -112,11 +134,16 @@ export function normalizeTaskConfig(raw: TaskConfig): TaskConfig {
     throw new Error("Invalid task config: sandbox.attachContainer is required in attach mode");
   }
 
+  const maxTotalBashCalls = raw.budget.maxTotalBashCalls ?? DEFAULT_BUDGET_CONFIG.maxTotalBashCalls;
   const budget: BudgetConfig = {
     ...raw.budget,
+    maxTotalBashCalls,
+    stepBashBudget: raw.budget.stepBashBudget ?? DEFAULT_BUDGET_CONFIG.stepBashBudget,
+    stepWrapUpGrace: raw.budget.stepWrapUpGrace ?? DEFAULT_BUDGET_CONFIG.stepWrapUpGrace,
     maxDecideTurns: raw.budget.maxDecideTurns ?? DEFAULT_BUDGET_CONFIG.maxDecideTurns,
     maxStepTurns: raw.budget.maxStepTurns ?? DEFAULT_BUDGET_CONFIG.maxStepTurns,
-    maxBaselineTurns: raw.budget.maxBaselineTurns ?? DEFAULT_BUDGET_CONFIG.maxBaselineTurns,
+    maxBaselineTurns: raw.budget.maxBaselineTurns ?? Math.max(40, maxTotalBashCalls + 20),
+    maxWallTimeSec: raw.budget.maxWallTimeSec ?? DEFAULT_BUDGET_CONFIG.maxWallTimeSec,
   };
 
   return {
@@ -162,10 +189,13 @@ export function validateModelProfile(profile: ModelProfile): void {
     return;
   }
   if (profile.mode === "custom") {
-    if (!profile.provider || !profile.modelId || !profile.api || !profile.baseUrl || !profile.apiKeyEnv) {
+    if (!profile.provider || !profile.modelId || !profile.api || !profile.baseUrl) {
       throw new Error(
-        "Invalid custom model profile: provider, modelId, api, baseUrl, and apiKeyEnv are required",
+        "Invalid custom model profile: provider, modelId, api, and baseUrl are required",
       );
+    }
+    if (profile.apiKeyEnv !== undefined && (typeof profile.apiKeyEnv !== "string" || !profile.apiKeyEnv.trim())) {
+      throw new Error("Invalid custom model profile: apiKeyEnv must be a non-empty string when specified");
     }
     if (typeof profile.contextWindow !== "number" || profile.contextWindow <= 0) {
       throw new Error("Invalid custom model profile: contextWindow must be > 0");
@@ -176,6 +206,21 @@ export function validateModelProfile(profile: ModelProfile): void {
     return;
   }
   throw new Error(`Invalid model profile mode: expected "builtin" or "custom"`);
+}
+
+function readRequiredEnvKey(envVar: string, profileId: string): string {
+  const value = process.env[envVar]?.trim();
+  if (!value) {
+    throw new Error(
+      [
+        `Missing API key environment variable "${envVar}" required by model profile "${profileId}".`,
+        `  PowerShell: $env:${envVar}="sk-..."`,
+        `  Bash:       export ${envVar}="sk-..."`,
+        `For a keyless local server (LM Studio / Ollama / vLLM), omit "apiKeyEnv" in the profile or set it to "local-no-key".`,
+      ].join("\n"),
+    );
+  }
+  return value;
 }
 
 function getLazyApiStreams(api: Api): ProviderStreams {
@@ -228,7 +273,7 @@ export function resolveModelProfile(profile: ModelProfile): ResolvedModelConfig 
       ...(profile.compat ? { compat: profile.compat as Model<Api>["compat"] } : {}),
     };
 
-    const apiKey = profile.apiKeyEnv ? process.env[profile.apiKeyEnv] : undefined;
+    const apiKey = profile.apiKeyEnv ? readRequiredEnvKey(profile.apiKeyEnv, profile.profileId) : undefined;
 
     return {
       profileId: profile.profileId,
@@ -267,25 +312,28 @@ export function resolveModelProfile(profile: ModelProfile): ResolvedModelConfig 
     ...(profile.compat ? { compat: profile.compat as Model<Api>["compat"] } : {}),
   };
 
+  const envVars = profile.apiKeyEnv ? [profile.apiKeyEnv] : [];
   models.setProvider(
     createProvider({
       id: profile.provider,
       name: profile.provider,
       baseUrl: profile.baseUrl,
       ...(profile.headers ? { headers: profile.headers } : {}),
-      auth: { apiKey: envApiKeyAuth(`${profile.provider} API key`, [profile.apiKeyEnv]) },
+      auth: { apiKey: envApiKeyAuth(`${profile.provider} API key`, envVars) },
       models: [model],
       api: apiStreams,
     }),
   );
 
-  const apiKey = process.env[profile.apiKeyEnv];
+  const apiKey = profile.apiKeyEnv
+    ? readRequiredEnvKey(profile.apiKeyEnv, profile.profileId)
+    : "local-no-key";
 
   return {
     profileId: profile.profileId,
     models,
     model,
-    ...(apiKey !== undefined ? { apiKey } : {}),
+    apiKey,
     ...(profile.thinkingLevel !== undefined ? { thinkingLevel: profile.thinkingLevel } : {}),
     ...(profile.temperature !== undefined ? { temperature: profile.temperature } : {}),
     maxTokens: profile.maxTokens,

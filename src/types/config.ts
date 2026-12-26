@@ -63,18 +63,27 @@ export interface SandboxConfig {
 
 /** Hard stop budgets for both V1 outer loop and bare pi baseline. */
 export interface BudgetConfig {
-  /** Maximum cumulative LLM tokens (input + output + cache) across the run. */
-  maxTotalTokens: number;
-  /** Maximum V1 outer Decide->Execute rounds. */
+  /**
+   * Primary deterministic work budget shared by V1 and bare pi baseline (default: 80).
+   * Unlike raw token counts, bash call counts do not drift with thinking level or KV-cache reuse.
+   */
+  maxTotalBashCalls?: number;
+  /** Maximum V1 outer Decide->Execute rounds (default: 12). */
   maxOuterRounds: number;
+  /** V1 per-step bash call exploration budget before entering Conclude phase (default: 8). */
+  stepBashBudget?: number;
+  /** V1 Conclude phase grace turns with only `submit_fact` enabled (default: 2). */
+  stepWrapUpGrace?: number;
   /** Maximum LLM turns inside a single V1 Decide call (default: 3). */
   maxDecideTurns?: number;
-  /** Maximum LLM turns inside a single V1 Execute step (default: 15). */
+  /** Maximum exploration LLM turns inside a single V1 Execute step (default: 15). */
   maxStepTurns?: number;
-  /** Maximum LLM turns for a bare pi baseline single-loop run (default: 40). */
+  /** Maximum LLM turns for a bare pi baseline single-loop run (default: max(40, maxTotalBashCalls + 20)). */
   maxBaselineTurns?: number;
-  /** Maximum wall-clock duration in seconds for the entire run. */
+  /** Maximum wall-clock duration in seconds for the entire run (default: 900). */
   maxWallTimeSec?: number;
+  /** Optional gross safety cap on cumulative LLM tokens (omitted = no token-based hard stop). */
+  maxTotalTokens?: number;
 }
 
 /** External target description injected via task.json (never hardcoded in Drink). */
@@ -135,8 +144,8 @@ export interface CustomModelProfile {
   name?: string;
   api: Api;
   baseUrl: string;
-  /** Environment variable name storing the API key. */
-  apiKeyEnv: string;
+  /** Optional environment variable name storing the API key (omit for keyless local endpoints). */
+  apiKeyEnv?: string;
   contextWindow: number;
   maxTokens: number;
   reasoning?: boolean;
@@ -174,6 +183,8 @@ export interface RunOptions {
   runId?: string;
   /** Override sandbox keepContainer flag for debugging. */
   keepContainer?: boolean;
+  /** Allow replacing an existing run directory that already contains trace/graph logs. */
+  overwrite?: boolean;
 }
 
 /**

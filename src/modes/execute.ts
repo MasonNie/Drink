@@ -17,19 +17,35 @@ import { createSubmitFactTool } from "../tools/submit-fact.js";
 import type { TraceCollector } from "../trace/collector.js";
 import { runSinglePhaseLoop } from "./loop-runner.js";
 
-const EXECUTE_SYSTEM_PROMPT = [
-  "You are the Execute worker in a dual-mode FGS evaluation agent running against an authorized lab environment.",
-  "You complete ONE assigned Step inside an isolated Docker container via `bash` (cwd: /workspace).",
-  "The FGS graph is READ-ONLY (`query_graph`). Record verified observations via `submit_fact`; the outer loop persists accepted Facts after this step finishes.",
-  "Guidelines:",
-  "1. Stay focused on the assigned Step objective and hypothesis.",
-  "2. If `bash` truncates long output, read the spilled file at `/workspace/.tool_outputs/...` with targeted `sed`/`grep`/`head`/`tail` commands.",
-  "3. Every `submit_fact` call MUST include all three semantic fields:",
-  "   - `condition`: exact request/auth/method/path/parameter variant tested",
-  "   - `rawObservation`: verbatim status code, header/body excerpt, or command output snippet",
-  "   - `untestedVariants`: non-empty list of variations not yet tested",
-  "4. Set `finishStep: true` on `submit_fact` once the Step question is answered (or finish with a concise summary).",
-].join("\n");
+function buildExecuteSystemPrompt(stepBashBudget: number, stepWrapUpGrace: number): string {
+  return [
+    "You are the Execute worker in a dual-mode FGS evaluation agent running against an authorized lab environment.",
+    "You complete ONE assigned Step inside an isolated Docker container via `bash` (cwd: /workspace).",
+    "The FGS graph is READ-ONLY (`query_graph`). Record verified observations via `submit_fact`; the outer loop persists accepted Facts after this step finishes.",
+    "Guidelines:",
+    "1. Keep each Step bounded: as soon as you have a confirmed incremental finding OR a confirmed blocker for this Step's hypothesis, call `submit_fact` with `finishStep: true` immediately. Leave follow-up branches and other endpoints to Decide.",
+    `2. Step exploration budget: ${stepBashBudget} \`bash\` calls. When this budget is reached, the loop enters a read-only CONCLUDE phase (${stepWrapUpGrace} grace turn(s)) with only \`submit_fact\` available so your findings are never lost.`,
+    "3. If `bash` truncates long output, read the spilled file at `/workspace/.tool_outputs/...` with targeted `sed`/`grep`/`head`/`tail` commands.",
+    "4. Every `submit_fact` call MUST include all three semantic fields:",
+    "   - `condition`: exact request/auth/method/path/parameter variant tested",
+    "   - `rawObservation`: verbatim status code, header/body excerpt, or command output snippet",
+    "   - `untestedVariants`: non-empty list of variations not yet tested",
+    "5. If you receive a `[CONCLUDE PHASE]` instruction, stop exploring immediately and call `submit_fact` with `finishStep: true`.",
+  ].join("\n");
+}
+
+function buildConcludePrompt(stepBashCalls: number, stepWrapUpGrace: number): string {
+  return [
+    `[CONCLUDE PHASE]`,
+    `Exploration ended after ${stepBashCalls} bash call(s) with unrecorded findings in this step.`,
+    `\`bash\` and \`query_graph\` are now DISABLED (only \`submit_fact\` is available, ${stepWrapUpGrace} grace turn(s)).`,
+    "Do NOT speculate or invent results. Immediately call `submit_fact` with `finishStep: true` to persist what you actually observed in this step:",
+    "- `claim`: concise factual summary of verified results (and any files saved under `/workspace`)",
+    "- `condition`: exact request/auth/method/path/command variant tested",
+    "- `rawObservation`: verbatim status code, header/body excerpt, or command output snippet",
+    "- `untestedVariants`: explicit non-empty list of variations/next checks not yet completed",
+  ].join("\n");
+}
 
 export interface RunExecuteOptions {
   step: StepNode;
@@ -73,26 +89,40 @@ function buildExecuteUserPrompt(
 
   lines.push(
     "",
-    "Run this step using `bash` (and `query_graph` if you need other graph details). When you have verifiable evidence, submit conditioned Fact(s) via `submit_fact`.",
+    "Run this step using `bash` (and `query_graph` if you need other graph details). When you have verifiable evidence or hit a confirmed blocker, submit conditioned Fact(s) via `submit_fact` with `finishStep: true`.",
   );
   return lines.join("\n");
 }
 
 /**
  * Execute mode: read-only graph view, fresh per-step context.
- * Strictly exposes 3 tools: `bash`, `query_graph`, `submit_fact`.
+ * Strictly exposes 3 tools during exploration: `bash`, `query_graph`, `submit_fact`.
+ * Inspired by Ncode's tool-call budget + Cairn-Y's read-only conclude phase, when exploration
+ * stops with unrecorded bash findings, tools switch strictly to `[submit_fact]` for up to
+ * `stepWrapUpGrace` turns so confirmed evidence is committed back to `graph.jsonl`.
  */
 export async function runExecute(opts: RunExecuteOptions): Promise<ExecuteOutcome> {
   const maxStepTurns = opts.budgetConfig.maxStepTurns ?? 15;
+  const stepBashBudget = opts.budgetConfig.stepBashBudget ?? 8;
+  const stepWrapUpGrace = opts.budgetConfig.stepWrapUpGrace ?? 2;
+
   const stagedFacts: ConditionalFactInput[] = [];
   const attempts: ActionAttemptRecord[] = [];
   const stepSeenSignatures = new Map<string, string>();
+
+  let stepBashCalls = 0;
+  let bashCallsSinceLastFact = 0;
+  let inConcludePhase = false;
+  let concludeNoticeSent = false;
+  let concludeTurnsUsed = 0;
 
   const bashTool = createBashTool({
     sandbox: opts.sandbox,
     checkRepeat: (sig) => opts.graphView.hasSeenSignature(sig) ?? stepSeenSignatures.get(sig),
     onAttempt: (attempt) => {
       attempts.push(attempt);
+      stepBashCalls += 1;
+      bashCallsSinceLastFact += 1;
       if (!stepSeenSignatures.has(attempt.actionSignature)) {
         stepSeenSignatures.set(attempt.actionSignature, opts.step.stepId);
       }
@@ -104,6 +134,7 @@ export async function runExecute(opts: RunExecuteOptions): Promise<ExecuteOutcom
   const submitFactTool = createSubmitFactTool({
     onAccepted: (fact) => {
       stagedFacts.push(fact);
+      bashCallsSinceLastFact = 0;
     },
   });
 
@@ -111,22 +142,85 @@ export async function runExecute(opts: RunExecuteOptions): Promise<ExecuteOutcom
     mode: "execute",
     outerRound: opts.step.outerRound,
     stepId: opts.step.stepId,
-    systemPrompt: EXECUTE_SYSTEM_PROMPT,
+    systemPrompt: buildExecuteSystemPrompt(stepBashBudget, stepWrapUpGrace),
     userPrompt: buildExecuteUserPrompt(opts.step, opts.target, opts.graphView),
     tools: [bashTool, queryGraphTool, submitFactTool],
-    maxTurns: maxStepTurns,
+    maxTurns: maxStepTurns + stepWrapUpGrace,
     resolvedModel: opts.resolvedModel,
     budget: opts.budget,
     trace: opts.trace,
     signal: opts.signal,
+    beforeToolCall: async ({ toolCall }) => {
+      if (inConcludePhase && toolCall.name !== "submit_fact") {
+        return {
+          block: true,
+          reason:
+            "CONCLUDE phase active: bash and query_graph are disabled. Call submit_fact with finishStep=true now.",
+        };
+      }
+      return undefined;
+    },
+    afterToolCall: async ({ toolCall, isError }) => {
+      if (inConcludePhase && toolCall.name === "submit_fact" && !isError) {
+        return { terminate: true };
+      }
+      return undefined;
+    },
+    onTurnComplete: ({ turnsUsed, turnToolCalls }) => {
+      if (opts.budget.isHardSafetyExceeded()) {
+        return "end";
+      }
+
+      if (inConcludePhase) {
+        concludeTurnsUsed += 1;
+        if (bashCallsSinceLastFact === 0 || concludeTurnsUsed >= stepWrapUpGrace) {
+          return "end";
+        }
+        return "continue";
+      }
+
+      const shouldStopExploring =
+        stepBashCalls >= stepBashBudget ||
+        turnsUsed >= maxStepTurns ||
+        opts.budget.isBashBudgetExceeded() ||
+        turnToolCalls === 0;
+
+      if (shouldStopExploring) {
+        if (bashCallsSinceLastFact > 0 && stepWrapUpGrace > 0) {
+          inConcludePhase = true;
+          return "continue";
+        }
+        return "end";
+      }
+
+      return undefined;
+    },
+    prepareNextTurn: async (lastTurn) => {
+      if (inConcludePhase && !concludeNoticeSent) {
+        concludeNoticeSent = true;
+        return {
+          context: { ...lastTurn.context, tools: [submitFactTool] },
+          messages: [
+            {
+              role: "user",
+              content: buildConcludePrompt(stepBashCalls, stepWrapUpGrace),
+              timestamp: Date.now(),
+            },
+          ],
+        };
+      }
+      return undefined;
+    },
   });
+
+  const budgetExceeded = opts.budget.isRunBudgetExceeded();
 
   let status: StepCompletionStatus = "completed";
   if (loopRes.aborted || loopRes.errorMessage) {
     status = "error";
-  } else if (loopRes.budgetExceeded) {
+  } else if (budgetExceeded) {
     status = "budget_stopped";
-  } else if (loopRes.hitMaxTurns && stagedFacts.length === 0) {
+  } else if ((stepBashCalls >= stepBashBudget || loopRes.turnsUsed >= maxStepTurns) && stagedFacts.length === 0) {
     status = "max_turns";
   }
 
@@ -142,13 +236,13 @@ export async function runExecute(opts: RunExecuteOptions): Promise<ExecuteOutcom
   }
   if (!summary) {
     if (stagedFacts.length > 0) {
-      summary = `Staged ${stagedFacts.length} conditioned fact(s) across ${attempts.length} bash call(s).`;
+      summary = `Staged ${stagedFacts.length} conditioned fact(s) across ${attempts.length} bash call(s)${inConcludePhase ? " (via conclude phase)" : ""}.`;
     } else if (loopRes.errorMessage) {
       summary = `Execute error: ${loopRes.errorMessage}`;
     } else if (status === "budget_stopped") {
       summary = `Budget exhausted after ${attempts.length} bash call(s).`;
     } else if (status === "max_turns") {
-      summary = `Reached maxStepTurns (${maxStepTurns}) with ${attempts.length} bash call(s) and 0 facts.`;
+      summary = `Reached step budget (${stepBashBudget} bash / ${maxStepTurns} turns) with ${attempts.length} bash call(s) and 0 facts.`;
     } else {
       summary = `Step ended with ${attempts.length} bash call(s) and ${stagedFacts.length} fact(s).`;
     }
@@ -161,6 +255,6 @@ export async function runExecute(opts: RunExecuteOptions): Promise<ExecuteOutcom
     stagedFacts,
     attempts,
     turnsUsed: loopRes.turnsUsed,
-    budgetExceeded: loopRes.budgetExceeded,
+    budgetExceeded,
   };
 }

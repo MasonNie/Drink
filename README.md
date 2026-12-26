@@ -10,10 +10,10 @@
 
 基于 [`@earendil-works/pi-agent-core@1.11.0`](https://www.npmjs.com/package/@earendil-works/pi-agent-core) 与 [`@earendil-works/pi-ai@1.11.0`](https://www.npmjs.com/package/@earendil-works/pi-ai) 构建（纯 ESM，零 `node-gyp` 原生依赖，无数据库、无 WebUI、无重框架）。
 
-- **外层 Loop（`Decide → Execute → 落事件`）**：正常停机信号仅两个——预算熔断（`budget_exceeded`）与 Decider 显式终止（`decider_stop`）。
+- **外层 Loop（`Decide → Execute → 落事件`）**：正常停机信号仅两个——预算熔断（`budget_exceeded`，主预算为确定性的 `maxTotalBashCalls` / `maxOuterRounds` / `maxWallTimeSec`，`maxTotalTokens` 退为可选兜底安全阀）与 Decider 显式终止（`decider_stop`）。
 - **双模式同核循环**（统一 `runAgentLoop` + `toolExecution: "sequential"`）：
   - **Decide**：每次从 `graph.jsonl` 归约并投影出全新干净上下文（不继承 Execute 对话历史，不用 `agentLoopContinue`），严格仅暴露 `plan_step`、`stop_task` 两个工具。
-  - **Execute**：单 Step 独立上下文，图只读，严格仅暴露 `bash`、`query_graph`、`submit_fact` 三个工具；校验通过的 Fact 暂存后由外层 Loop 统一追加落盘。
+  - **Execute**：单 Step 独立上下文，图只读，探索期严格仅暴露 `bash`、`query_graph`、`submit_fact` 三个工具；借鉴 Ncode 工具调用预算与 Cairn-Y `execute_conclude` 机制，用满 `stepBashBudget`（默认 `8` 次）或停手且有未落图发现时，自动切入只读 **CONCLUDE 态**（移除 `bash`/`query_graph`，仅保留 `submit_fact`，给 `stepWrapUpGrace` 默认 `2` 轮收尾），避免成果丢失返工。
   - **裸 `pi` 基线**：对照组，同一 `runAgentLoop` 单循环、同一沙箱、同一预算熔断器、同一 `trace.jsonl` Schema，严格仅暴露 `bash` 工具。
 - **Day 1 两条防御**：
   - **条件化 Fact**：`submit_fact` 强制 `condition`（触发条件）、`rawObservation`（原始状态码/输出片段）、`untestedVariants`（非空未测变体列表）三个语义字段，缺失、空白或占位词直接以 `isError: true` 内联拒收。
@@ -88,7 +88,7 @@ node dist/cli.js inspect runs/demo-v1
 node dist/cli.js compare runs/demo-v1 runs/demo-base
 ```
 
-常用参数：`--runs-dir <dir>`（默认 `runs`）、`--run-id <id>`、`--keep-container`（结束时保留容器用于排错）。
+常用参数：`--runs-dir <dir>`（默认 `runs`）、`--run-id <id>`、`--keep-container`（结束时保留容器用于排错）、`--overwrite`（覆盖已有同名运行目录，默认拒绝续写以防污染对照数据）。`inspect` / `compare` 同时拆出 `uncachedTokens (input+output)` 与 `cacheReadTokens`。
 
 ---
 

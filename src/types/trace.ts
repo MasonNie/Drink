@@ -20,11 +20,14 @@ export interface TraceRunStartEvent extends TraceEventBase {
   provider: string;
   modelId: string;
   budget: {
-    maxTotalTokens: number;
+    maxTotalBashCalls?: number;
     maxOuterRounds: number;
+    stepBashBudget?: number;
+    stepWrapUpGrace?: number;
     maxStepTurns?: number;
     maxBaselineTurns?: number;
     maxWallTimeSec?: number;
+    maxTotalTokens?: number;
   };
   truncationEnabled: boolean;
   truncationMaxLines: number;
@@ -125,6 +128,11 @@ export interface RunMetrics {
   executeLlmCalls: number;
   baselineLlmCalls: number;
   totalTokens: number;
+  totalInputTokens: number;
+  totalCacheReadTokens: number;
+  totalOutputTokens: number;
+  /** Newly processed tokens excluding KV-cache reads (input + output + cacheWrite). */
+  totalUncachedTokens: number;
   decideTokens: number;
   executeTokens: number;
   baselineTokens: number;

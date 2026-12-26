@@ -24,6 +24,14 @@ export interface RunSinglePhaseLoopOptions {
   budget: BudgetTracker;
   trace: TraceCollector;
   signal?: AbortSignal;
+  beforeToolCall?: AgentLoopConfig["beforeToolCall"];
+  afterToolCall?: AgentLoopConfig["afterToolCall"];
+  prepareNextTurn?: AgentLoopConfig["prepareNextTurn"];
+  onTurnComplete?: (info: {
+    turnsUsed: number;
+    turnToolCalls: number;
+    lastAssistantMessage?: AssistantMessage;
+  }) => "continue" | "end" | undefined;
 }
 
 export interface RunSinglePhaseLoopResult {
@@ -86,6 +94,9 @@ export async function runSinglePhaseLoop(
     ...(resolvedModel.temperature !== undefined ? { temperature: resolvedModel.temperature } : {}),
     ...(resolvedModel.maxTokens !== undefined ? { maxTokens: resolvedModel.maxTokens } : {}),
     ...(resolvedModel.timeoutMs !== undefined ? { timeoutMs: resolvedModel.timeoutMs } : {}),
+    ...(opts.beforeToolCall ? { beforeToolCall: opts.beforeToolCall } : {}),
+    ...(opts.afterToolCall ? { afterToolCall: opts.afterToolCall } : {}),
+    ...(opts.prepareNextTurn ? { prepareNextTurn: opts.prepareNextTurn } : {}),
     convertToLlm: (messages: AgentMessage[]): Message[] =>
       messages.filter(
         (m): m is Message =>
@@ -94,9 +105,26 @@ export async function runSinglePhaseLoop(
           m.role === "assistant" ||
           m.role === "toolResult",
       ),
-    finishTurn: async () => {
+    finishTurn: async (turn) => {
       turnsUsed += 1;
-      if (budget.isTokenOrTimeExceeded()) {
+      const turnToolCalls = turn.toolResults.length;
+      if (opts.onTurnComplete) {
+        const decision = opts.onTurnComplete({
+          turnsUsed,
+          turnToolCalls,
+          ...(lastAssistantMessage !== undefined ? { lastAssistantMessage } : {}),
+        });
+        if (decision === "end") {
+          if (budget.isRunBudgetExceeded()) budgetExceeded = true;
+          else if (turnsUsed >= opts.maxTurns) hitMaxTurns = true;
+          return { action: "end" };
+        }
+        if (decision === "continue") {
+          return { action: "continue" };
+        }
+        return undefined;
+      }
+      if (budget.isRunBudgetExceeded()) {
         budgetExceeded = true;
         return { action: "end" };
       }
@@ -117,6 +145,9 @@ export async function runSinglePhaseLoop(
     }
 
     if (event.type === "tool_execution_end") {
+      if (event.toolName === "bash") {
+        budget.recordBashCall();
+      }
       const rawArgs = pendingArgs.get(event.toolCallId);
       pendingArgs.delete(event.toolCallId);
       await trace.recordToolExecutionEnd(
@@ -168,7 +199,7 @@ export async function runSinglePhaseLoop(
     tracedStreamFn,
   );
 
-  if (budget.isTokenOrTimeExceeded()) {
+  if (budget.isRunBudgetExceeded()) {
     budgetExceeded = true;
   }
 

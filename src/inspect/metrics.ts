@@ -44,10 +44,18 @@ export function computeRunMetrics(
   let decideTokens = 0;
   let executeTokens = 0;
   let baselineTokens = 0;
+  let totalInputTokens = 0;
+  let totalCacheReadTokens = 0;
+  let totalOutputTokens = 0;
+  let totalCacheWriteTokens = 0;
   let totalCostUsd = 0;
 
   for (const e of llmEvents) {
     const tokens = getCallTokens(e);
+    totalInputTokens += Math.max(0, e.usage.input ?? 0);
+    totalCacheReadTokens += Math.max(0, e.usage.cacheRead ?? 0);
+    totalOutputTokens += Math.max(0, e.usage.output ?? 0);
+    totalCacheWriteTokens += Math.max(0, e.usage.cacheWrite ?? 0);
     totalCostUsd += e.usage.cost?.total ?? 0;
     if (e.mode === "decide") {
       decideLlmCalls += 1;
@@ -62,6 +70,7 @@ export function computeRunMetrics(
   }
 
   const totalTokens = decideTokens + executeTokens + baselineTokens;
+  const totalUncachedTokens = totalInputTokens + totalOutputTokens + totalCacheWriteTokens;
   const decideTokenRatio = totalTokens > 0 ? decideTokens / totalTokens : 0;
 
   let tokensBeforeFirstValidFact: number | null = null;
@@ -143,6 +152,10 @@ export function computeRunMetrics(
     executeLlmCalls,
     baselineLlmCalls,
     totalTokens,
+    totalInputTokens,
+    totalCacheReadTokens,
+    totalOutputTokens,
+    totalUncachedTokens,
     decideTokens,
     executeTokens,
     baselineTokens,

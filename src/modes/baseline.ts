@@ -1,9 +1,10 @@
-import { mkdir, writeFile } from "node:fs/promises";
+import { writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import type { ResolvedModelConfig, TaskConfig } from "../types/config.js";
 import type { StopReasonKind } from "../types/graph.js";
 import type { RunResult, SandboxExecutor } from "../types/runtime.js";
 import { DefaultBudgetTracker } from "../core/budget.js";
+import { prepareRunDir } from "../core/run-dir.js";
 import { computeRunMetrics } from "../inspect/metrics.js";
 import { DEFAULT_TRUNCATION_CONFIG } from "../config/loader.js";
 import { DockerSandboxExecutor } from "../sandbox/docker.js";
@@ -41,6 +42,7 @@ export interface RunBaselineOptions {
   runsDir?: string;
   runId?: string;
   keepContainer?: boolean;
+  overwrite?: boolean;
   signal?: AbortSignal;
   /** Optional sandbox factory override for testing. */
   createSandbox?: (runId: string, hostWorkspaceDir: string) => Promise<SandboxExecutor>;
@@ -61,10 +63,9 @@ export async function runBaseline(
   const runId = options?.runId ?? `${task.taskId}-baseline-${stamp}`;
   const runsRoot = resolve(options?.runsDir ?? "runs");
   const runDir = join(runsRoot, runId);
-  const workspaceDir = join(runDir, "workspace");
+  const workspaceDir = await prepareRunDir(runDir, options?.overwrite);
   const tracePath = join(runDir, "trace.jsonl");
 
-  await mkdir(workspaceDir, { recursive: true });
   const effectiveSandboxCfg =
     options?.keepContainer !== undefined
       ? { ...task.sandbox, keepContainer: options.keepContainer }
@@ -92,7 +93,8 @@ export async function runBaseline(
   const budget = new DefaultBudgetTracker(task.budget, startedAtMs);
   const trace = new TraceCollector(tracePath, runId, "baseline");
   const sessionSeenSignatures = new Map<string, string>();
-  const maxBaselineTurns = task.budget.maxBaselineTurns ?? 40;
+  const maxBaselineTurns =
+    task.budget.maxBaselineTurns ?? Math.max(40, (task.budget.maxTotalBashCalls ?? 80) + 20);
 
   let sandbox: SandboxExecutor | undefined;
   let stopReason: StopReasonKind = "decider_stop";
@@ -110,11 +112,16 @@ export async function runBaseline(
       provider: resolvedModel.model.provider,
       modelId: resolvedModel.model.id,
       budget: {
-        maxTotalTokens: task.budget.maxTotalTokens,
+        ...(task.budget.maxTotalBashCalls !== undefined
+          ? { maxTotalBashCalls: task.budget.maxTotalBashCalls }
+          : {}),
         maxOuterRounds: task.budget.maxOuterRounds,
         maxBaselineTurns,
         ...(task.budget.maxWallTimeSec !== undefined
           ? { maxWallTimeSec: task.budget.maxWallTimeSec }
+          : {}),
+        ...(task.budget.maxTotalTokens !== undefined
+          ? { maxTotalTokens: task.budget.maxTotalTokens }
           : {}),
       },
       truncationEnabled:

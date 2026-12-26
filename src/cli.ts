@@ -21,8 +21,8 @@ function hasFlag(args: string[], name: string): boolean {
 
 function printUsage(): void {
   console.log(`Usage:
-  drink run-v1       --task <task.json> --model <model_profile.json> [--runs-dir <dir>] [--run-id <id>] [--keep-container]
-  drink run-baseline --task <task.json> --model <model_profile.json> [--runs-dir <dir>] [--run-id <id>] [--keep-container]
+  drink run-v1       --task <task.json> --model <model_profile.json> [--runs-dir <dir>] [--run-id <id>] [--keep-container] [--overwrite]
+  drink run-baseline --task <task.json> --model <model_profile.json> [--runs-dir <dir>] [--run-id <id>] [--keep-container] [--overwrite]
   drink inspect      <runDir>
   drink compare      <v1RunDir> <baselineRunDir>`);
 }
@@ -49,6 +49,7 @@ async function main(): Promise<void> {
     const runsDir = getFlag(args, "--runs-dir");
     const runId = getFlag(args, "--run-id");
     const keepContainer = hasFlag(args, "--keep-container");
+    const overwrite = hasFlag(args, "--overwrite");
 
     const task = await loadTaskConfig(taskPath);
     const profile = await loadModelProfile(modelPath);
@@ -64,6 +65,7 @@ async function main(): Promise<void> {
         ...(runsDir ? { runsDir } : {}),
         ...(runId ? { runId } : {}),
         ...(keepContainer ? { keepContainer: true } : {}),
+        ...(overwrite ? { overwrite: true } : {}),
         signal: controller.signal,
       };
       const result =

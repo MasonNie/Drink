@@ -179,11 +179,13 @@ test("Docker E2E smoke: V1 and bare pi baseline produce aligned trace schema, gr
         truncation: { enabled: true, maxLines: 120, headLines: 50, tailLines: 50, maxBytes: 24576 },
       },
       budget: {
-        maxTotalTokens: 100000,
+        maxTotalBashCalls: 20,
         maxOuterRounds: 4,
+        stepBashBudget: 8,
+        stepWrapUpGrace: 2,
         maxDecideTurns: 3,
         maxStepTurns: 12,
-        maxBaselineTurns: 12,
+        maxBaselineTurns: 20,
         maxWallTimeSec: 120,
       },
     };
@@ -452,6 +454,7 @@ test("Docker E2E smoke: V1 and bare pi baseline produce aligned trace schema, gr
     ]);
     assert.ok(inspectOut.stdout.includes("Drink Run Inspect"));
     assert.ok(inspectOut.stdout.includes("factConditionCompleteRate (graph): 100.0%"));
+    assert.ok(inspectOut.stdout.includes("tokenBreakdown:"));
 
     const compareOut = await execFileAsync(process.execPath, [
       join(process.cwd(), "dist", "cli.js"),
@@ -460,10 +463,172 @@ test("Docker E2E smoke: V1 and bare pi baseline produce aligned trace schema, gr
       baseRes.runDir,
     ]);
     assert.ok(compareOut.stdout.includes("Drink A/B Structural Comparison"));
+    assert.ok(compareOut.stdout.includes("uncachedTokens"));
     assert.ok(compareOut.stdout.includes("structural difference"));
   } finally {
     delete process.env.DRINK_HOST_ONLY_VAR;
     server.close();
+    await rm(tmpRunsDir, { recursive: true, force: true });
+  }
+});
+
+test("Docker E2E Conclude phase & duplicate runId guard", async () => {
+  await ensureSmokeImage();
+  const tmpRunsDir = await mkdtemp(join(tmpdir(), "drink-conclude-"));
+  try {
+    const task: TaskConfig = {
+      taskId: "conclude-smoke",
+      objective: "Run two checks and persist verified findings.",
+      target: { name: "local", endpoints: ["http://127.0.0.1:9"] },
+      sandbox: {
+        containerMode: "ephemeral",
+        image: SMOKE_IMAGE,
+        network: "bridge",
+        commandTimeoutSec: 15,
+        memoryMb: 128,
+        cpus: 1,
+        pidsLimit: 64,
+        keepContainer: false,
+      },
+      budget: {
+        maxTotalBashCalls: 10,
+        maxOuterRounds: 3,
+        stepBashBudget: 2,
+        stepWrapUpGrace: 2,
+        maxDecideTurns: 2,
+        maxStepTurns: 10,
+        maxWallTimeSec: 60,
+      },
+    };
+
+    const { faux, resolved } = buildFauxResolvedModel();
+    let sawConcludeToolsOnly = false;
+    faux.setResponses([
+      // Decide round 1
+      () =>
+        withUsage(
+          fauxAssistantMessage(
+            fauxToolCall("plan_step", {
+              objective: "Gather two observations via bash",
+              hypothesis: "Step hits stepBashBudget=2 without submitting a fact",
+            }),
+            { stopReason: "toolUse" },
+          ),
+          80,
+          20,
+        ),
+      // Execute turn 1: bash 1
+      () =>
+        withUsage(
+          fauxAssistantMessage(fauxToolCall("bash", { command: "echo CHECK_ONE=ok" }), {
+            stopReason: "toolUse",
+          }),
+          100,
+          15,
+        ),
+      // Execute turn 2: bash 2 -> reaches stepBashBudget=2, must trigger Conclude phase!
+      () =>
+        withUsage(
+          fauxAssistantMessage(fauxToolCall("bash", { command: "echo CHECK_TWO=42" }), {
+            stopReason: "toolUse",
+          }),
+          120,
+          15,
+        ),
+      // Conclude grace turn 1: tools MUST be strictly ["submit_fact"]; submit invalid Fact first to test grace retry
+      (ctx) => {
+        const tools = getCurrentTools(ctx.messages).map((t) => t.name);
+        assert.deepEqual(tools, ["submit_fact"]);
+        sawConcludeToolsOnly = true;
+        return withUsage(
+          fauxAssistantMessage(
+            fauxToolCall("submit_fact", {
+              claim: "incomplete fact",
+              condition: "none",
+              rawObservation: "",
+              untestedVariants: [],
+            }),
+            { stopReason: "toolUse" },
+          ),
+          140,
+          20,
+        );
+      },
+      // Conclude grace turn 2: valid 3-field Fact -> accepted and terminates Execute immediately
+      (ctx) => {
+        const last = ctx.messages[ctx.messages.length - 1];
+        assert.equal(last?.role, "toolResult");
+        assert.equal(last.isError, true);
+        return withUsage(
+          fauxAssistantMessage(
+            fauxToolCall("submit_fact", {
+              claim: "Both shell checks succeeded with CHECK_ONE=ok and CHECK_TWO=42",
+              condition: "local container bash commands echo CHECK_ONE and CHECK_TWO",
+              rawObservation: "CHECK_ONE=ok; CHECK_TWO=42 (exit=0)",
+              untestedVariants: ["external network endpoint check"],
+              finishStep: true,
+            }),
+            { stopReason: "toolUse" },
+          ),
+          160,
+          30,
+        );
+      },
+      // Decide round 2: must see f001 persisted from Conclude phase, then stop
+      (ctx) => {
+        assert.ok(JSON.stringify(ctx.messages).includes("CHECK_TWO=42"));
+        return withUsage(
+          fauxAssistantMessage(
+            fauxToolCall("stop_task", {
+              outcome: "achieved",
+              summary: "Conclude phase persisted f001 without losing step results.",
+              supportingFactIds: ["f001"],
+            }),
+            { stopReason: "toolUse" },
+          ),
+          110,
+          20,
+        );
+      },
+    ]);
+
+    const res = await runV1(task, resolved, { runsDir: tmpRunsDir, runId: "conclude-run" });
+    assert.equal(sawConcludeToolsOnly, true);
+    assert.equal(res.stopReason, "decider_stop");
+    assert.equal(res.metrics.submitFactAttempts, 2);
+    assert.equal(res.metrics.submitFactAccepted, 1);
+    assert.equal(res.metrics.factConditionCompleteRate, 1);
+    const graphEvents = await readGraphEvents(res.graphPath!);
+    assert.equal(graphEvents.filter((e) => e.type === "fact_recorded").length, 1);
+
+    // Duplicate runId without overwrite must throw and leave original trace intact.
+    await assert.rejects(
+      () => runV1(task, resolved, { runsDir: tmpRunsDir, runId: "conclude-run" }),
+      /already contains logs/,
+    );
+
+    // Re-running with overwrite: true replaces the directory cleanly.
+    faux.setResponses([
+      () =>
+        withUsage(
+          fauxAssistantMessage(
+            fauxToolCall("stop_task", {
+              outcome: "achieved",
+              summary: "Clean overwrite succeeded.",
+            }),
+            { stopReason: "toolUse" },
+          ),
+          50,
+          10,
+        ),
+    ]);
+    const overwritten = await runV1(task, resolved, {
+      runsDir: tmpRunsDir,
+      runId: "conclude-run",
+      overwrite: true,
+    });
+    assert.equal(overwritten.metrics.totalLlmCalls, 1);
+  } finally {
     await rm(tmpRunsDir, { recursive: true, force: true });
   }
 });

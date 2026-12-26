@@ -170,11 +170,12 @@ test("GraphStore appends, replays via reduceGraph, tracks repeat signatures, and
 
     const proj = projectGraphForDecide(
       replayed,
-      { startedAtMs: 0, elapsedMs: 1200, outerRounds: 1, totalTokens: 500, exceeded: false },
-      { maxTotalTokens: 10000, maxOuterRounds: 5 },
+      { startedAtMs: 0, elapsedMs: 1200, outerRounds: 1, totalBashCalls: 2, totalTokens: 500, exceeded: false },
+      { maxTotalBashCalls: 20, maxOuterRounds: 5 },
     );
     assert.ok(proj.renderedPrompt.includes("untestedVariants: GET /status with X-Demo-Key"));
     assert.ok(proj.renderedPrompt.includes("rawObservation: HTTP/1.1 403 Forbidden"));
+    assert.ok(proj.renderedPrompt.includes("bashCalls: 2/20 (remaining: 18)"));
     assert.ok(proj.renderedPrompt.includes("plan_step"));
     assert.ok(!proj.renderedPrompt.includes("read_graph_detail"));
   } finally {
@@ -182,18 +183,61 @@ test("GraphStore appends, replays via reduceGraph, tracks repeat signatures, and
   }
 });
 
-test("DefaultBudgetTracker separates outer round cap from token/time limit", () => {
-  const tracker = new DefaultBudgetTracker({ maxTotalTokens: 1000, maxOuterRounds: 2 });
-  tracker.recordOuterRound();
-  tracker.recordOuterRound();
-  assert.equal(tracker.isOuterRoundLimitReached(), true);
-  assert.equal(tracker.isTokenOrTimeExceeded(), false);
-  assert.equal(tracker.isExceeded(), true);
-  tracker.recordUsage(makeUsage(600, 450));
-  assert.equal(tracker.isTokenOrTimeExceeded(), true);
+test("DefaultBudgetTracker enforces deterministic bash-call budget and optional token safety cap", () => {
+  // Without maxTotalTokens, large token counts do not trigger stop.
+  const bashOnly = new DefaultBudgetTracker({ maxTotalBashCalls: 2, maxOuterRounds: 5 });
+  bashOnly.recordUsage(makeUsage(500_000, 500_000));
+  assert.equal(bashOnly.isHardSafetyExceeded(), false);
+  assert.equal(bashOnly.isRunBudgetExceeded(), false);
+
+  bashOnly.recordBashCall();
+  assert.equal(bashOnly.isBashBudgetExceeded(), false);
+  bashOnly.recordBashCall();
+  assert.equal(bashOnly.isBashBudgetExceeded(), true);
+  assert.equal(bashOnly.isRunBudgetExceeded(), true);
+  assert.ok(bashOnly.snapshot().exceededReason?.includes("maxTotalBashCalls"));
+
+  // With maxOuterRounds and optional maxTotalTokens, separation still holds.
+  const withCap = new DefaultBudgetTracker({ maxTotalTokens: 1000, maxOuterRounds: 2 });
+  withCap.recordOuterRound();
+  withCap.recordOuterRound();
+  assert.equal(withCap.isOuterRoundLimitReached(), true);
+  assert.equal(withCap.isHardSafetyExceeded(), false);
+  assert.equal(withCap.isExceeded(), true);
+  withCap.recordUsage(makeUsage(600, 450));
+  assert.equal(withCap.isHardSafetyExceeded(), true);
 });
 
-test("resolveModelProfile resolves builtin and custom profiles without code changes", () => {
+test("resolveModelProfile resolves builtin, keyless custom, and fails fast on missing apiKeyEnv", () => {
+  delete process.env.MISSING_TEST_KEY;
+  assert.throws(
+    () =>
+      resolveModelProfile({
+        profileId: "missing-key",
+        mode: "custom",
+        provider: "my-relay",
+        modelId: "custom-model-1",
+        api: "openai-completions",
+        baseUrl: "https://relay.example.com/v1",
+        apiKeyEnv: "MISSING_TEST_KEY",
+        contextWindow: 64000,
+        maxTokens: 2048,
+      }),
+    /MISSING_TEST_KEY/,
+  );
+
+  const keyless = resolveModelProfile({
+    profileId: "local-keyless",
+    mode: "custom",
+    provider: "local-vllm",
+    modelId: "qwen-local",
+    api: "openai-completions",
+    baseUrl: "http://127.0.0.1:8000/v1",
+    contextWindow: 64000,
+    maxTokens: 2048,
+  });
+  assert.equal(keyless.apiKey, "local-no-key");
+
   process.env.TEST_CUSTOM_KEY = "dummy-test-key";
   try {
     const builtin = resolveModelProfile({
@@ -367,6 +411,10 @@ test("computeRunMetrics computes all 5 structural comparison signals accurately"
   ]);
 
   assert.equal(metrics.totalTokens, 600);
+  assert.equal(metrics.totalInputTokens, 440);
+  assert.equal(metrics.totalOutputTokens, 160);
+  assert.equal(metrics.totalCacheReadTokens, 0);
+  assert.equal(metrics.totalUncachedTokens, 600);
   assert.equal(metrics.decideTokens, 350);
   assert.equal(metrics.tokensBeforeFirstValidFact, 400);
   assert.equal(metrics.factSubmitAcceptRate, 0.5);

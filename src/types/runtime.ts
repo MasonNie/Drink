@@ -77,6 +77,7 @@ export interface BudgetSnapshot {
   startedAtMs: number;
   elapsedMs: number;
   outerRounds: number;
+  totalBashCalls: number;
   totalTokens: number;
   exceeded: boolean;
   exceededReason?: string;
@@ -84,9 +85,12 @@ export interface BudgetSnapshot {
 
 export interface BudgetTracker {
   recordUsage(usage: Usage): void;
+  recordBashCall(): void;
   recordOuterRound(): void;
   snapshot(): BudgetSnapshot;
-  isTokenOrTimeExceeded(): boolean;
+  isBashBudgetExceeded(): boolean;
+  isHardSafetyExceeded(): boolean;
+  isRunBudgetExceeded(): boolean;
   isOuterRoundLimitReached(): boolean;
   isExceeded(): boolean;
 }

@@ -1,4 +1,4 @@
-import { mkdir, writeFile } from "node:fs/promises";
+import { writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import type { ResolvedModelConfig, TaskConfig } from "../types/config.js";
 import type { DeciderOutcome, StepNode, StopReasonKind } from "../types/graph.js";
@@ -11,11 +11,13 @@ import { runExecute } from "../modes/execute.js";
 import { DockerSandboxExecutor } from "../sandbox/docker.js";
 import { TraceCollector } from "../trace/collector.js";
 import { DefaultBudgetTracker } from "./budget.js";
+import { prepareRunDir } from "./run-dir.js";
 
 export interface RunV1Options {
   runsDir?: string;
   runId?: string;
   keepContainer?: boolean;
+  overwrite?: boolean;
   signal?: AbortSignal;
   /** Optional sandbox factory override for testing. */
   createSandbox?: (runId: string, hostWorkspaceDir: string) => Promise<SandboxExecutor>;
@@ -36,11 +38,10 @@ export async function runV1(
   const runId = options?.runId ?? `${task.taskId}-v1-${stamp}`;
   const runsRoot = resolve(options?.runsDir ?? "runs");
   const runDir = join(runsRoot, runId);
-  const workspaceDir = join(runDir, "workspace");
+  const workspaceDir = await prepareRunDir(runDir, options?.overwrite);
   const graphPath = join(runDir, "graph.jsonl");
   const tracePath = join(runDir, "trace.jsonl");
 
-  await mkdir(workspaceDir, { recursive: true });
   const effectiveSandboxCfg =
     options?.keepContainer !== undefined
       ? { ...task.sandbox, keepContainer: options.keepContainer }
@@ -96,11 +97,22 @@ export async function runV1(
       provider: resolvedModel.model.provider,
       modelId: resolvedModel.model.id,
       budget: {
-        maxTotalTokens: task.budget.maxTotalTokens,
+        ...(task.budget.maxTotalBashCalls !== undefined
+          ? { maxTotalBashCalls: task.budget.maxTotalBashCalls }
+          : {}),
         maxOuterRounds: task.budget.maxOuterRounds,
+        ...(task.budget.stepBashBudget !== undefined
+          ? { stepBashBudget: task.budget.stepBashBudget }
+          : {}),
+        ...(task.budget.stepWrapUpGrace !== undefined
+          ? { stepWrapUpGrace: task.budget.stepWrapUpGrace }
+          : {}),
         ...(task.budget.maxStepTurns !== undefined ? { maxStepTurns: task.budget.maxStepTurns } : {}),
         ...(task.budget.maxWallTimeSec !== undefined
           ? { maxWallTimeSec: task.budget.maxWallTimeSec }
+          : {}),
+        ...(task.budget.maxTotalTokens !== undefined
+          ? { maxTotalTokens: task.budget.maxTotalTokens }
           : {}),
       },
       truncationEnabled:
@@ -150,7 +162,7 @@ export async function runV1(
       }
 
       if (!decideRes.decision) {
-        if (decideRes.budgetExceeded || budget.isTokenOrTimeExceeded()) {
+        if (decideRes.budgetExceeded || budget.isRunBudgetExceeded()) {
           stopReason = "budget_exceeded";
           summary = budget.snapshot().exceededReason ?? "Budget exceeded during Decide.";
         } else {
@@ -238,7 +250,7 @@ export async function runV1(
         break;
       }
 
-      if (execRes.budgetExceeded || budget.isTokenOrTimeExceeded()) {
+      if (execRes.budgetExceeded || budget.isRunBudgetExceeded()) {
         stopReason = "budget_exceeded";
         summary = budget.snapshot().exceededReason ?? "Budget exceeded during Execute.";
         break;

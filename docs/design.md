@@ -103,7 +103,7 @@ Drink/
 初始化：加载 task.json + model_profile.json -> 启动 Kali 容器 -> 写入 goal_init -> 写入 trace run_start
 
 while (true):
-  1. 检查预算（总 token / 外层轮次 / 总墙钟时长）
+  1. 检查预算（`maxTotalBashCalls` / 外层轮次 `maxOuterRounds` / 墙钟 `maxWallTimeSec` / 可选安全阀 `maxTotalTokens`）
      └─ 超限 -> 追加 graph stop(reason="budget_exceeded") -> 结束
   2. 投影当前 GraphState -> 启动 Decide（干净上下文 + toolExecution:"sequential"）
      ├─ 若 Decide 调用 stop_task -> 追加 graph stop(reason="decider_stop") -> 结束
@@ -111,9 +111,9 @@ while (true):
      └─ 若 Decide 超出单轮预算/未调用决策工具 -> 最多纠正重试 1 次，仍未产出则落 stop(reason="error") 退出
   3. 读取最新 GraphState（只读快照）-> 启动 Execute（单 Step 目标 + bash + query_graph + submit_fact）
      ├─ Execute 期间：
-     │    • 每次 bash 执行完立即落盘超长输出（若超限）、计算 actionSignature 与 repeat 标记并写入 trace.jsonl
+     │    • 每次 bash 执行完立即落盘超长输出（若超限）、计入 `bash` 预算、计算 actionSignature 与 repeat 标记并写入 trace.jsonl
      │    • 每次 submit_fact 实时校验三字段，缺失即返回 `{ isError: true, content, details }` 让模型补齐（1.11.0 原生支持保留 `details`）；通过则暂存到 stagedFacts[]
-     │    • 触发预算熔断（`finishTurn` 返回 `{ action: "end" }`）或 submit_fact(finishStep=true) 返回 `terminate: true` 时优雅结束本步
+     │    • 探索用满 `stepBashBudget`（默认 8 次）或停手且存在未落图 `bash` 尝试时，经 `finishTurn` + `prepareNextTurn` 切入只读 **CONCLUDE 态**（移除 `bash`/`query_graph`，仅留 `submit_fact`，给 `stepWrapUpGrace` 默认 2 轮收尾，交完即 `terminate: true`）
      └─ Execute 返回后，外层 Loop 原子追加：
           • 所有已校验通过的 fact_recorded 事件
           • 一条 step_completed 事件（含本步 attempts 签名摘要与生成的 factIds）
@@ -124,7 +124,8 @@ while (true):
 
 > **依赖勘误同步**：执行 `npm install` 实测发现 `@mariozechner/pi-*@0.73.1` 已被官方标记 deprecated，最新正式版已迁移至 **`@earendil-works/pi-agent-core@1.11.0` + `@earendil-works/pi-ai@1.11.0` + `@earendil-works/pi-schema@1.11.0`**（同样纯 ESM、零 `node-gyp`、`node >= 22.19.0`）。关键契约变化已全部同步到下方设计与 `src/types/*`：
 > - `AgentContext` 改为 `{ messages, tools }`，系统提示词与工具声明通过首条 `SystemMessage` 传入；
-> - `shouldStopAfterTurn` 升级为 `finishTurn`（返回 `{ action: "end" }` 优雅终止）；
+> - `shouldStopAfterTurn` 升级为 `finishTurn`（返回 `{ action: "end" | "continue" }`）；
+> - `prepareNextTurn` 在 Execute 切入只读 CONCLUDE 态时将 `tools` 收缩为 `[submit_fact]` 并注入收尾指令；
 > - `streamFn` 为显式必填参数，通过 `builtinModels()` / `createProvider()` 构建的 `models.streamSimple.bind(models)` 包装 `TraceCollector` 传入；
 > - `AgentToolResult` 原生支持 `isError?: boolean` 且保留 `details`，`tool_execution_end` 与 `AssistantMessage` 原生自带 `durationMs`。
 
@@ -132,9 +133,9 @@ while (true):
 |---|---|---|---|
 | **Loop 入口** | `runAgentLoop`（`agentLoop` 的同内核同步 `emit` 入口，并非改名；每次空 `messages: []` + `[SystemMessage, UserMessage]`，绝不用 `agentLoopContinue`） | `runAgentLoop`（每 Step 重建空 `messages: []`） | `runAgentLoop`（单次完整会话直至结束或熔断） |
 | **工具并发** | `toolExecution: "sequential"` | `toolExecution: "sequential"` | `toolExecution: "sequential"` |
-| **可用工具** | `plan_step`、`stop_task`（仅两工具，由 `DecideProjection` 完整覆盖 V1 图状态） | `bash`、`query_graph`、`submit_fact` | `bash`（仅此 1 个执行工具） |
+| **可用工具** | `plan_step`、`stop_task`（仅两工具，由 `DecideProjection` 完整覆盖 V1 图状态） | 探索期：`bash`、`query_graph`、`submit_fact`；CONCLUDE 态：仅 `submit_fact` | `bash`（仅此 1 个执行工具） |
 | **单轮直出** | `plan_step` / `stop_task` 返回 `terminate: true` | `submit_fact(finishStep: true)` 返回 `terminate: true` | 模型无 toolCall 时自然结束 |
-| **预算熔断** | `finishTurn` 检查全局预算 + `maxDecideTurns` | `finishTurn` 检查全局预算 + `maxStepTurns` | `finishTurn` 检查全局预算 + `maxBaselineTurns` |
+| **预算熔断** | `finishTurn` 检查全局预算 + `maxDecideTurns` | `stepBashBudget` + `stepWrapUpGrace` 只读收尾 + 全局确定性预算 + 可选 `maxTotalTokens` 安全阀 | `finishTurn` 检查全局 `maxTotalBashCalls` + `maxWallTimeSec` + `maxBaselineTurns` + 可选 `maxTotalTokens` |
 | **上下文来源** | 纯图投影 `projectGraphForDecide(graphState)` | 当前 Step 定义 + 关联 Fact 摘要 + 历史失败签名提示 | 全量历史消息累积（原生单循环） |
 
 ### 4.3 FGS 只追加图（`graph.jsonl`）

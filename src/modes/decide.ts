@@ -52,7 +52,7 @@ export async function runDecide(opts: RunDecideOptions): Promise<DecideOutcome> 
   ];
 
   for (let attempt = 0; attempt < attemptPrompts.length; attempt += 1) {
-    if (opts.budget.isTokenOrTimeExceeded()) {
+    if (opts.budget.isRunBudgetExceeded()) {
       budgetExceeded = true;
       break;
     }

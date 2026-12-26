@@ -25,11 +25,13 @@
     }
   },
   "budget": {
-    "maxTotalTokens": 200000,
-    "maxOuterRounds": 10,
+    "maxTotalBashCalls": 80,
+    "maxOuterRounds": 12,
+    "stepBashBudget": 8,
+    "stepWrapUpGrace": 2,
     "maxDecideTurns": 3,
     "maxStepTurns": 15,
-    "maxBaselineTurns": 40,
+    "maxBaselineTurns": 100,
     "maxWallTimeSec": 900
   },
   "tags": ["smoke"]

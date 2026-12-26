@@ -4,13 +4,14 @@ import type { BudgetSnapshot, BudgetTracker } from "../types/runtime.js";
 
 /**
  * Shared runtime budget tracker for V1 outer loop, Decide, Execute, and bare pi baseline.
- * Separates token/wall-time exhaustion from outer-round exhaustion so the final allowed
- * outer round can complete normally instead of being killed mid-Execute.
+ * Primary budget is deterministic (`maxTotalBashCalls` + `maxWallTimeSec` + `maxOuterRounds`),
+ * inspired by Ncode's tool-call budget. `maxTotalTokens` is an optional gross safety cap only.
  */
 export class DefaultBudgetTracker implements BudgetTracker {
   private readonly config: BudgetConfig;
   private readonly startedAtMs: number;
   private outerRounds = 0;
+  private totalBashCalls = 0;
   private totalTokens = 0;
 
   constructor(config: BudgetConfig, startedAtMs = Date.now()) {
@@ -26,12 +27,30 @@ export class DefaultBudgetTracker implements BudgetTracker {
     this.totalTokens += Math.max(0, accounted);
   }
 
+  recordBashCall(): void {
+    this.totalBashCalls += 1;
+  }
+
   recordOuterRound(): void {
     this.outerRounds += 1;
   }
 
-  isTokenOrTimeExceeded(): boolean {
-    if (this.totalTokens >= this.config.maxTotalTokens) return true;
+  isBashBudgetExceeded(): boolean {
+    return (
+      typeof this.config.maxTotalBashCalls === "number" &&
+      this.config.maxTotalBashCalls > 0 &&
+      this.totalBashCalls >= this.config.maxTotalBashCalls
+    );
+  }
+
+  isHardSafetyExceeded(): boolean {
+    if (
+      typeof this.config.maxTotalTokens === "number" &&
+      this.config.maxTotalTokens > 0 &&
+      this.totalTokens >= this.config.maxTotalTokens
+    ) {
+      return true;
+    }
     if (this.config.maxWallTimeSec && this.config.maxWallTimeSec > 0) {
       if ((Date.now() - this.startedAtMs) / 1000 >= this.config.maxWallTimeSec) {
         return true;
@@ -40,19 +59,29 @@ export class DefaultBudgetTracker implements BudgetTracker {
     return false;
   }
 
+  isRunBudgetExceeded(): boolean {
+    return this.isBashBudgetExceeded() || this.isHardSafetyExceeded();
+  }
+
   isOuterRoundLimitReached(): boolean {
     return this.outerRounds >= this.config.maxOuterRounds;
   }
 
   isExceeded(): boolean {
-    return this.isTokenOrTimeExceeded() || this.isOuterRoundLimitReached();
+    return this.isRunBudgetExceeded() || this.isOuterRoundLimitReached();
   }
 
   snapshot(): BudgetSnapshot {
     const elapsedMs = Date.now() - this.startedAtMs;
     let exceededReason: string | undefined;
 
-    if (this.totalTokens >= this.config.maxTotalTokens) {
+    if (this.isBashBudgetExceeded()) {
+      exceededReason = `maxTotalBashCalls reached (${this.totalBashCalls} >= ${this.config.maxTotalBashCalls})`;
+    } else if (
+      typeof this.config.maxTotalTokens === "number" &&
+      this.config.maxTotalTokens > 0 &&
+      this.totalTokens >= this.config.maxTotalTokens
+    ) {
       exceededReason = `maxTotalTokens reached (${this.totalTokens} >= ${this.config.maxTotalTokens})`;
     } else if (
       this.config.maxWallTimeSec &&
@@ -68,6 +97,7 @@ export class DefaultBudgetTracker implements BudgetTracker {
       startedAtMs: this.startedAtMs,
       elapsedMs,
       outerRounds: this.outerRounds,
+      totalBashCalls: this.totalBashCalls,
       totalTokens: this.totalTokens,
       exceeded: exceededReason !== undefined,
       ...(exceededReason !== undefined ? { exceededReason } : {}),

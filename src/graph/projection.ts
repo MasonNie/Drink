@@ -29,19 +29,31 @@ export function projectGraphForDecide(
   }
 
   const remainingRounds = Math.max(0, budgetConfig.maxOuterRounds - budget.outerRounds);
-  const remainingTokens = Math.max(0, budgetConfig.maxTotalTokens - budget.totalTokens);
   const elapsedSec = Math.round(budget.elapsedMs / 1000);
   lines.push("");
   lines.push("# Budget");
   lines.push(
     `- outerRounds: ${budget.outerRounds}/${budgetConfig.maxOuterRounds} (remaining: ${remainingRounds})`,
   );
-  lines.push(
-    `- totalTokens: ${budget.totalTokens}/${budgetConfig.maxTotalTokens} (remaining: ${remainingTokens})`,
-  );
+  if (budgetConfig.maxTotalBashCalls && budgetConfig.maxTotalBashCalls > 0) {
+    const remainingBash = Math.max(0, budgetConfig.maxTotalBashCalls - budget.totalBashCalls);
+    lines.push(
+      `- bashCalls: ${budget.totalBashCalls}/${budgetConfig.maxTotalBashCalls} (remaining: ${remainingBash})`,
+    );
+  } else {
+    lines.push(`- bashCalls: ${budget.totalBashCalls}`);
+  }
   lines.push(
     `- elapsedSec: ${elapsedSec}${budgetConfig.maxWallTimeSec ? `/${budgetConfig.maxWallTimeSec}` : ""}`,
   );
+  if (budgetConfig.maxTotalTokens && budgetConfig.maxTotalTokens > 0) {
+    const remainingTokens = Math.max(0, budgetConfig.maxTotalTokens - budget.totalTokens);
+    lines.push(
+      `- totalTokens: ${budget.totalTokens}/${budgetConfig.maxTotalTokens} (remaining: ${remainingTokens})`,
+    );
+  } else {
+    lines.push(`- totalTokens: ${budget.totalTokens} (no token cap)`);
+  }
 
   lines.push("");
   lines.push(`# Confirmed Facts (${state.factOrder.length})`);
