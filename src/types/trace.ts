@@ -118,7 +118,7 @@ export interface TraceRoundBoundaryEvent extends TraceEventBase {
   cumulativeTotalTokens: number;
 }
 
-/** Computed structural comparison metrics matching the 5 signals in README.md. */
+/** Computed structural comparison metrics matching the 5 signals in docs/requirements.md. */
 export interface RunMetrics {
   totalLlmCalls: number;
   decideLlmCalls: number;

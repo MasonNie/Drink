@@ -1,6 +1,6 @@
 # Drink — 安全 Agent V1 设计文档（阶段一）
 
-> 对应需求文档：[README.md](../README.md)  
+> 对应需求文档：[requirements.md](./requirements.md)  
 > 对应阶段：阶段一（设计文档 + 类型定义，确认后进入阶段二实现）
 
 ---

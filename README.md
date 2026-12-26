@@ -1,48 +1,154 @@
 # Drink
-# 安全 Agent V1 需求（终版）
 
-## 目标
+极简 Cairn_Y 风格安全 Agent 架构对照实验框架：在同一外部授权靶场、同一云端模型下，对照 **双模式 + FGS 只追加图（V1）** 与 **裸 `pi` 单循环基线** 在 token 消耗、轮次、上下文增长与重复动作率等结构性信号上的方向性差异。
 
-在同一靶场、同一模型下，验证极简 Cairn_Y 风格架构是否在 token / 轮次 / 成功率上方向性优于裸 pi 单循环。不是跑分，不是对标闭源 Cairn_Y，是架构对照实验。
+> **使用声明**：本项目仅用于已获得明确授权的靶场、CTF、基准评测与内部研究环境，不内置任何目标或漏洞利用脚本。
 
-## 最小组件（六件，其余默认推到 V2）
+---
 
-1. 外层 Loop：Decide → Execute → 落事件 循环，只有预算熔断 + Decider 显式终止两个停机信号。
-2. FGS 只追加图：graph.jsonl，事件类型自定，实现时确定。
-3. 双模式：同一 pi Loop，Decide 串行 + 干净上下文（每次从图投影重开，不继承 Execute），Execute 图只读 + 工具集。用 agentLoop 而非 continue 启动 Decide。
-4. 一个靶场 + 一个模型：通过配置或 task.json 引用，不硬编码。V1 用 CTF CVE 小靶场 + 一个云端模型 profile。
-5. trace.jsonl：LLM 请求/响应/usage + 工具调用元数据，用于归因。V1 架构与裸 pi 基线两边必须产出同一 schema，否则 token/耗时类核心指标不可比。
-6. 裸 pi 基线：对照组，不是 V1 功能，是实验的一部分，trace schema 与 V1 对齐（见上）。
+## 核心架构与边界
 
-## Day 1 两条防御（仅此两条，不可省）
+基于 [`@earendil-works/pi-agent-core@1.11.0`](https://www.npmjs.com/package/@earendil-works/pi-agent-core) 与 [`@earendil-works/pi-ai@1.11.0`](https://www.npmjs.com/package/@earendil-works/pi-ai) 构建（纯 ESM，零 `node-gyp` 原生依赖，无数据库、无 WebUI、无重框架）。
 
-- 条件化 Fact：submit_fact 强制三个语义字段——条件（身份/路径/参数变体）、原始现象（原始状态码或关键响应片段）、未测变体（显式列出）。缺失即拒。字段命名实现时定。不做则 403 类失真从第一题污染图，实验结论不可用。
-- 长输出截断：bash 输出超阈值（默认约 120 行）头尾保留 + 落盘 workspace/.tool_outputs/ + 返回指针。不做则 token 曲线被单次工具输出撑爆，V1 vs 裸 pi 对比失真。
+- **外层 Loop（`Decide → Execute → 落事件`）**：正常停机信号仅两个——预算熔断（`budget_exceeded`）与 Decider 显式终止（`decider_stop`）。
+- **双模式同核循环**（统一 `runAgentLoop` + `toolExecution: "sequential"`）：
+  - **Decide**：每次从 `graph.jsonl` 归约并投影出全新干净上下文（不继承 Execute 对话历史，不用 `agentLoopContinue`），严格仅暴露 `plan_step`、`stop_task` 两个工具。
+  - **Execute**：单 Step 独立上下文，图只读，严格仅暴露 `bash`、`query_graph`、`submit_fact` 三个工具；校验通过的 Fact 暂存后由外层 Loop 统一追加落盘。
+  - **裸 `pi` 基线**：对照组，同一 `runAgentLoop` 单循环、同一沙箱、同一预算熔断器、同一 `trace.jsonl` Schema，严格仅暴露 `bash` 工具。
+- **Day 1 两条防御**：
+  - **条件化 Fact**：`submit_fact` 强制 `condition`（触发条件）、`rawObservation`（原始状态码/输出片段）、`untestedVariants`（非空未测变体列表）三个语义字段，缺失、空白或占位词直接以 `isError: true` 内联拒收。
+  - **长输出截断**：`bash` 输出超过 `120` 行或 `24KB`（含单行压缩输出）时保留头尾并全文落盘至 `workspace/.tool_outputs/`，返回容器内可读指针 `/workspace/.tool_outputs/...` 供按需切片回查。
+- **零成本 `repeat` 标记**：每次 `bash` 计算规范化动作签名，命中历史尝试仅在 `trace.jsonl` 记录 `repeat: true`（不拦截、不改变行为）。*注意：V1 跨多个清空上下文的 Step 对照持久化 `graph.jsonl` 全部历史尝试，裸 `pi` 基线仅对照单一连续会话内存历史，解读 `compare` 结果时请将其视为架构本身的结构性差异。*
+- **沙箱隔离**：控制面（编排器、LLM API Key、`graph.jsonl`、`trace.jsonl`）运行在宿主机，执行面为 Per-run 隔离 Docker 容器，仅 bind-mount `workspace/` 至容器 `/workspace`。Drink 代码层不封装任何专用渗透工具，镜像内容可随时通过 `task.json` 替换。
 
-## 一条零成本记录（不是功能，是可见性）
+---
 
-- 重复动作标记：Execute 每次动作在 trace.jsonl 里追加一个 repeat 字段——若该动作签名与图中已有失败/尝试记录重复，标记 true，不做任何拦截或行为改变。判重复的具体方式（参数归一化、签名算法）实现时按常见做法定，不作为评审点。
-  用途：事后区分"架构问题"与"模型自己原地打转烧爆预算"，否则这两种情况在 token 曲线上无法区分，对照实验的"方向性"结论不可信。
+## 快速开始
 
-## 明确不做（推到 V2，除非日志逼出来）
+### 环境要求
 
-单写者队列（改用 pi 串行执行关掉 parallel）、bash 多级校验、stall 熔断（除上述零成本标记外不做任何拦截）、view_snapshot、scope 字面量检查、Observer、指针索引、覆盖表、智能压缩、WebUI。容器层隔离是唯一沙箱兜底。
+- `Node.js >= 22.19.0`
+- `Docker`
 
-## 对比实验设计
+### 1. 安装依赖、编译与测试
 
-同一批靶场（3–5 道，含 1 道长输出题、1 道多身份试错题、1 道基线易解题）、同一模型、每道跑 ≥2 次，对比裸 pi 单循环 vs 极简 V1。主指标不是得分，是结构性信号：Decide 轮次与 token 占比、首个有效 Fact 前 token 消耗、Fact 条件字段完整率、长输出后下一轮 Decide 上下文长度变化、动作重复率（repeat 标记占比）。看方向一致性，不追求统计显著。
+仓库 [.npmrc](.npmrc) 已默认配置中国大陆腾讯云 npm 源（备用华为云 `https://repo.huaweicloud.com/repository/npm/`，不使用阿里云/淘宝源）。
 
-## 阶段
+```bash
+npm install
+npm run build
+npm test   # 运行单元测试 + 自包含 Docker 端到端冒烟测试
+```
 
-- 阶段零：核实 pi 最新版 API 契约，输出《能力清单》等确认。
-- 阶段一：设计文档 + 类型定义，等确认。
-- 阶段二：实现 + 1 道靶场冒烟 + 裸 pi 基线跑通。
-- 阶段三：换 model_profile 不改代码跑通；TSecBench adapter 占位。
+### 2. 构建瘦身 Kali 沙箱镜像
 
-## 验收
+[docker/Dockerfile.kali](docker/Dockerfile.kali) 基于 `kalilinux/kali-rolling` 做瘦身（跳过 `kali-linux-default`、Metasploit、Burp、Wireshark 与大字典），默认使用中国大陆本地源（Docker Hub `docker.1ms.run`、中科大 Kali APT、清华 PyPI）：
 
-CTF 靶场 1 道跑通，graph.jsonl 含条件化 Fact（三字段非空）、stop 事件存在；裸 pi 基线同题跑通，trace schema 与 V1 一致；inspect 可读。
+```bash
+docker build -t drink-kali-slim:latest -f docker/Dockerfile.kali docker
+```
 
-## 给 Antigravity 的元指令
+如需切换备用源（可通过 `--build-arg` 覆盖）：
 
-不确定点停下问：pi 最新版 API（阶段零先核实）。不是评审点、不许停下来问：模型精确字符串、容器名、事件字段命名、bin 白名单、repeat 判重复的具体算法——按常见约定填默认值。禁止引入 LangChain/LangGraph、RAG、MCP、Skills、固定角色 Subagent、重数据库、node-gyp 依赖、WebUI。阶段零确认前不写业务代码。
+```bash
+docker build -t drink-kali-slim:latest -f docker/Dockerfile.kali docker \
+  --build-arg BASE_IMAGE=docker.xuanyuan.me/kalilinux/kali-rolling \
+  --build-arg KALI_APT_MIRROR=http://mirrors.tuna.tsinghua.edu.cn/kali \
+  --build-arg PIP_INDEX_URL=https://mirrors.cloud.tencent.com/pypi/simple
+```
+
+> 若你本机已有现成的 Kali 或工具镜像，也可以跳过构建，直接在 `task.json` 的 `sandbox.image` 中指定镜像名。
+
+### 3. 配置外部靶场与模型 Profile
+
+```bash
+cp configs/task.example.json configs/my-task.local.json
+cp configs/model_profile.example.json configs/my-model.local.json
+# 或使用自定义 OpenAI/Anthropic 兼容端点模板：
+# cp configs/model_profile.custom.example.json configs/my-model.local.json
+```
+
+`*.local.json` 已加入 `.gitignore`，不会误提交。按 `model_profile` 中的 `apiKeyEnv` 设置对应环境变量，例如：
+
+```bash
+export DEEPSEEK_API_KEY="your-api-key"
+```
+
+### 4. 运行对照实验与查看报告
+
+```bash
+# 分别运行 V1 与裸 pi 基线
+node dist/cli.js run-v1       --task configs/my-task.local.json --model configs/my-model.local.json --run-id demo-v1
+node dist/cli.js run-baseline --task configs/my-task.local.json --model configs/my-model.local.json --run-id demo-base
+
+# 查看单次摘要
+node dist/cli.js inspect runs/demo-v1
+
+# 生成 V1 vs 裸 pi 双臂结构性对比表
+node dist/cli.js compare runs/demo-v1 runs/demo-base
+```
+
+常用参数：`--runs-dir <dir>`（默认 `runs`）、`--run-id <id>`、`--keep-container`（结束时保留容器用于排错）。
+
+---
+
+## 运行产物与对比指标
+
+每次运行会在 `runs/<run_id>/` 下生成（该目录已 gitignore）：
+
+```text
+runs/<run_id>/
+├── task.snapshot.json   # 宿主机私有：脱敏任务与模型配置快照
+├── graph.jsonl          # 宿主机私有：V1 FGS 只追加图（5 类事件）
+├── trace.jsonl          # 宿主机私有：V1 / 基线同构 trace 日志
+├── summary.json         # 宿主机私有：终态与指标汇总 JSON
+└── workspace/           # 唯一挂载进容器 /workspace 的目录
+    └── .tool_outputs/   # 超长 bash 输出全文落盘处
+```
+
+`inspect` 与 `compare` 输出以下 5 项结构性对比信号：
+
+1. **Decide 轮次与 token 占比**（`decideLlmCalls`、`decideTokenRatio`）
+2. **首个有效 Fact 前 token 消耗**（`tokensBeforeFirstValidFact`）
+3. **Fact 条件字段完整率**（`submitFactAcceptRate`、`factConditionCompleteRate`）
+4. **长输出后上下文长度变化**（`postLongOutputContextDeltas`：`usage.input` 与 `contextChars` 增量）
+5. **动作重复率**（`actionRepeatRate`：`bash` 中 `repeat: true` 占比）
+
+---
+
+## 项目结构
+
+```text
+Drink/
+├── docs/
+│   ├── requirements.md      # 原始需求文档（V1 终版）
+│   └── design.md            # 阶段一架构设计文档
+├── docker/
+│   └── Dockerfile.kali      # 瘦身 Kali 沙箱镜像模板（大陆源）
+├── configs/                 # 任务与模型 Profile 示例配置
+├── src/
+│   ├── types/               # Config / Graph / Trace / Runtime 类型契约
+│   ├── config/              # 配置加载与 pi-ai 模型 Profile 解析
+│   ├── graph/               # graph.jsonl 存储、纯归约、签名与 Decide 投影
+│   ├── sandbox/             # Docker 容器执行器与长输出截断落盘
+│   ├── trace/               # 统一 TraceCollector 与 streamFn 包装器
+│   ├── tools/               # bash / submit_fact / query_graph / decide-tools
+│   ├── modes/               # loop-runner / decide / execute / baseline
+│   ├── core/                # outer-loop / budget
+│   ├── inspect/             # 指标计算与报告格式化
+│   ├── tests/               # 单元测试与 Docker 端到端冒烟测试
+│   └── cli.ts               # CLI 入口
+└── .npmrc                   # 大陆 npm 源配置（腾讯云）
+```
+
+---
+
+## 文档与进度
+
+- 需求文档：[docs/requirements.md](docs/requirements.md)
+- 设计文档：[docs/design.md](docs/design.md)
+- 当前进度：
+  - **阶段零**：核实 `pi` 最新版 API 契约（`@earendil-works/pi-agent-core@1.11.0` / `pi-ai@1.11.0`）— 已完成
+  - **阶段一**：设计文档与类型定义 — 已完成
+  - **阶段二**：核心模块实现、基线、CLI、`Dockerfile.kali` 与 Docker E2E 冒烟 — 已完成
+  - **阶段三**：切换 `model_profile` 零改代码实测、`TSecBench` Adapter 占位实现 — 待进行
