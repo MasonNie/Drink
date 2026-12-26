@@ -137,7 +137,7 @@ export function computeRunMetrics(
     });
   }
 
-  const bashEvents = toolEvents.filter((t) => t.toolName === "bash");
+  const bashEvents = toolEvents.filter((t) => t.toolName === "bash" && !t.isError);
   const totalBashCalls = bashEvents.length;
   const repeatBashCalls = bashEvents.filter((t) => t.repeat).length;
   const actionRepeatRate = totalBashCalls > 0 ? repeatBashCalls / totalBashCalls : null;

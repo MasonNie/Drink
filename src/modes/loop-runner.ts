@@ -145,7 +145,7 @@ export async function runSinglePhaseLoop(
     }
 
     if (event.type === "tool_execution_end") {
-      if (event.toolName === "bash") {
+      if (event.toolName === "bash" && !event.isError) {
         budget.recordBashCall();
       }
       const rawArgs = pendingArgs.get(event.toolCallId);

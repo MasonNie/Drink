@@ -4,7 +4,10 @@ import type { ConditionalFactInput } from "../types/graph.js";
 import type { SubmitFactToolDetails } from "../types/runtime.js";
 
 const SubmitFactParamsSchema = obj({
-  claim: str({ description: "Concise factual claim strictly supported by rawObservation." }),
+  claim: str({
+    description:
+      "Concise factual claim strictly scoped to what was observed under `condition`. Never generalize a negative result on one input surface into a blanket claim that an entire class/mechanism is negative or exhausted.",
+  }),
   condition: str({
     description:
       "Required: exact triggering condition (identity/auth state, HTTP method, path, headers, or parameter variant).",
@@ -15,7 +18,7 @@ const SubmitFactParamsSchema = obj({
   }),
   untestedVariants: arr(str(), {
     description:
-      "Required: 1-3 concise local scope qualifiers for THIS specific condition that were NOT tested (e.g. authenticated cookie, POST method). Do NOT treat this as a global todo list or copy earlier steps' plans.",
+      "Required: 1-3 concise local scope boundaries for THIS specific condition that were NOT tested (e.g. authenticated cookie, POST method, other endpoints). Even when an observation satisfies the goal, list concrete untested scope boundaries and never pass [] or placeholders like 'none'/'无'. Do NOT treat this as a global todo list or copy earlier steps' plans.",
   }),
   evidenceRefs: opt(
     arr(str(), {
@@ -156,7 +159,7 @@ export function createSubmitFactTool(
     name: "submit_fact",
     label: "Submit Fact",
     description:
-      "Record a verified, conditioned Fact for this step. ALL three semantic fields are mandatory: `condition` (identity/path/method/params), `rawObservation` (verbatim status code or snippet), and `untestedVariants` (explicit non-empty list of untested variations). Missing or placeholder fields are rejected.",
+      "Record a verified, conditioned Fact for this step. ALL three semantic fields are mandatory: `condition` (identity/path/method/params), `rawObservation` (verbatim status code or snippet), and `untestedVariants` (explicit non-empty list of 1-3 concrete untested scope boundaries, even when the goal is satisfied; never [] or placeholders like 'none'/'无'). Missing or placeholder fields are rejected.",
     parameters: SubmitFactParamsSchema,
     executionMode: "sequential",
     execute: async (_toolCallId, params) => {
@@ -168,7 +171,7 @@ export function createSubmitFactTool(
           content: [
             {
               type: "text",
-              text: `submit_fact rejected: ${rejectReason}. Re-submit with concrete condition, rawObservation, and non-empty untestedVariants.`,
+              text: `submit_fact rejected: ${rejectReason}. Re-submit with concrete condition, rawObservation, and non-empty untestedVariants (even when the goal is satisfied, list 1-3 concrete untested scope boundaries rather than [] or placeholders like 'none'/'无').`,
             },
           ],
           details: {

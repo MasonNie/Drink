@@ -23,14 +23,14 @@ function buildExecuteSystemPrompt(stepBashBudget: number, stepWrapUpGrace: numbe
     "You complete ONE assigned Step inside an isolated Docker container via `bash` (cwd: /workspace).",
     "The FGS graph is READ-ONLY (`query_graph`). Record verified observations via `submit_fact`; the outer loop persists accepted Facts after this step finishes.",
     "Guidelines:",
-    "1. Keep each Step bounded: as soon as you have a confirmed incremental finding OR a confirmed blocker, call `submit_fact` with `finishStep: true` immediately; do not idle-wait inside `bash`. Leave follow-up branches to Decide.",
-    `2. Step exploration budget: ${stepBashBudget} \`bash\` calls. When this budget is reached, the loop enters a read-only CONCLUDE phase (${stepWrapUpGrace} grace turn(s)) with only \`submit_fact\` available so your findings are never lost.`,
+    "1. Keep each Step bounded: as soon as you directly satisfy the Overall Goal (include verbatim proof in `rawObservation`), obtain a confirmed incremental finding, OR hit a confirmed blocker, call `submit_fact` with `finishStep: true` immediately; do not idle-wait inside `bash`. Leave follow-up branches to Decide.",
+    `2. Step exploration budget: ${stepBashBudget} \`bash\` calls. When this budget is reached, the loop enters a read-only CONCLUDE phase (${stepWrapUpGrace} grace turn(s)) where \`bash\` and \`query_graph\` are blocked and only \`submit_fact\` is accepted so your findings are never lost.`,
     "3. If `bash` truncates long output, read the spilled file at `/workspace/.tool_outputs/...` with targeted `sed`/`grep`/`head`/`tail` commands.",
-    "4. Keep `claim` and `rawObservation` concise and incremental — record only new observations from this step and reference `/workspace` files instead of repeating earlier facts or large blobs.",
+    "4. Keep `claim` and `rawObservation` concise, incremental, and strictly scoped to `condition` — record only new observations from this step, reference `/workspace` files instead of repeating earlier facts or large blobs, and never generalize one untested/negative variant into a blanket claim that an entire category is negative or exhausted.",
     "5. Every `submit_fact` call MUST include all three semantic fields:",
     "   - `condition`: exact request/auth/method/path/parameter variant tested",
     "   - `rawObservation`: verbatim status code, header/body excerpt, or command output snippet",
-    "   - `untestedVariants`: 1–3 concise local scope qualifiers for this Fact's exact `condition` (do NOT copy open hypotheses or plans from earlier steps)",
+    "   - `untestedVariants`: 1–3 concise local scope boundaries for this Fact's exact `condition` (even when the Overall Goal is already satisfied, list concrete untested paths/methods/auth states — never pass `[]` or placeholders like `\"none\"` / `\"无\"`; do NOT copy open hypotheses or plans from earlier steps)",
     "6. If you receive a `[CONCLUDE PHASE]` instruction, stop exploring immediately and call `submit_fact` with `finishStep: true`.",
   ].join("\n");
 }
@@ -39,12 +39,12 @@ function buildConcludePrompt(stepBashCalls: number, stepWrapUpGrace: number): st
   return [
     `[CONCLUDE PHASE]`,
     `Exploration ended after ${stepBashCalls} bash call(s) with unrecorded findings in this step.`,
-    `\`bash\` and \`query_graph\` are now DISABLED (only \`submit_fact\` is available, ${stepWrapUpGrace} grace turn(s)).`,
+    `\`bash\` and \`query_graph\` are now BLOCKED (only \`submit_fact\` is accepted, ${stepWrapUpGrace} grace turn(s)).`,
     "Do NOT speculate or invent results. Immediately call `submit_fact` with `finishStep: true` to persist concise incremental findings actually observed in this step:",
-    "- `claim`: concise factual summary of new verified results (reference `/workspace` files for saved artifacts)",
+    "- `claim`: concise factual summary strictly scoped to `condition` (never generalize a local negative into a blanket negative or exhausted claim; reference `/workspace` files for saved artifacts)",
     "- `condition`: exact request/auth/method/path/command variant tested",
     "- `rawObservation`: verbatim status code, header/body excerpt, or command output snippet",
-    "- `untestedVariants`: 1–3 concise local scope qualifiers for this exact condition (do not copy old step plans)",
+    "- `untestedVariants`: 1–3 concise local scope boundaries for this exact condition (even if the goal is satisfied, never pass `[]` or placeholders like `\"none\"`/`\"无\"`; do not copy old step plans)",
   ].join("\n");
 }
 
@@ -66,12 +66,16 @@ function buildExecuteUserPrompt(
   graphView: ReadOnlyGraphView,
 ): string {
   const state = graphView.getState();
-  const lines: string[] = [
+  const lines: string[] = [];
+  if (state.goal) {
+    lines.push("# Overall Goal", `- objective: ${state.goal.objective}`, "");
+  }
+  lines.push(
     `# Assigned Step: ${step.stepId} (round ${step.outerRound})`,
     `- objective: ${step.objective}`,
     `- hypothesis: ${step.hypothesis}`,
     `- target: ${target.name} (${target.endpoints.join(", ")})`,
-  ];
+  );
   if (target.notes) {
     lines.push(`- targetNotes: ${target.notes}`);
   }
@@ -106,10 +110,12 @@ function buildExecuteUserPrompt(
 
 /**
  * Execute mode: read-only graph view, fresh per-step context.
- * Strictly exposes 3 tools during exploration: `bash`, `query_graph`, `submit_fact`.
+ * Strictly exposes 3 tools: `bash`, `query_graph`, `submit_fact`.
  * Inspired by Ncode's tool-call budget + Cairn-Y's read-only conclude phase, when exploration
- * stops with unrecorded bash findings, tools switch strictly to `[submit_fact]` for up to
- * `stepWrapUpGrace` turns so confirmed evidence is committed back to `graph.jsonl`.
+ * stops with unrecorded bash findings, the loop enters a CONCLUDE phase for up to
+ * `stepWrapUpGrace` turns. Tool declarations stay unchanged to preserve KV-cache prefix hits,
+ * while `beforeToolCall` hard-blocks non-`submit_fact` calls so confirmed evidence is committed
+ * back to `graph.jsonl`.
  */
 export async function runExecute(opts: RunExecuteOptions): Promise<ExecuteOutcome> {
   const stepBashBudget = opts.budgetConfig.stepBashBudget ?? 15;
@@ -209,11 +215,10 @@ export async function runExecute(opts: RunExecuteOptions): Promise<ExecuteOutcom
 
       return undefined;
     },
-    prepareNextTurn: async (lastTurn) => {
+    prepareNextTurn: async () => {
       if (inConcludePhase && !concludeNoticeSent) {
         concludeNoticeSent = true;
         return {
-          context: { ...lastTurn.context, tools: [submitFactTool] },
           messages: [
             {
               role: "user",

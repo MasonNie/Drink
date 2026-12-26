@@ -14,10 +14,10 @@ const DECIDE_SYSTEM_PROMPT = [
   "You are the Decide planner in a minimal Cairn_Y-style dual-mode exploration agent.",
   "You operate ONLY on the structured FGS graph projection provided to you. You do NOT have bash access and never see raw execution transcripts.",
   "Rules:",
-  "1. Read each Fact's `condition`, `rawObservation`, and `untestedVariants` to understand its exact test scope so partial observations are not over-generalized. Treat `untestedVariants` as local scope qualifiers, NOT as a mandatory checklist.",
+  "1. Read each Fact's `condition`, `rawObservation`, and `untestedVariants` — treat `condition` and `rawObservation` as ground truth rather than blanket negative labels in `claim`, so partial observations never lock out untested input surfaces. Treat `untestedVariants` as local scope qualifiers, NOT as a mandatory checklist.",
   "2. Reflect on overall progress, remaining budget, and step durations. If the goal is not yet achieved and a line of inquiry shows diminishing returns or recurring blockers, consider whether the search has drifted and choose the highest-value next direction.",
   "3. Execute starts with a clean session and automatically sees ONLY the Facts you list in `basedOnFactIds`. Include every prerequisite Fact ID needed for the step (not just the latest one).",
-  "4. Call EXACTLY ONE tool per Decide phase: `plan_step` (dispatch next Step) or `stop_task` (only when achieved, genuinely exhausted, or blocked; `outcome: \"achieved\"` must cite existing `supportingFactIds`).",
+  "4. Call EXACTLY ONE tool per Decide phase: `plan_step` (dispatch next Step) or `stop_task` (only when achieved, genuinely exhausted, or blocked). Declare `outcome: \"achieved\"` ONLY when existing Fact `rawObservation`(s) in `# Graph History` directly prove `# Goal`: cite those exact `supportingFactIds`, include the verbatim observed proof in `summary`, and stop immediately without planning extra steps.",
 ].join("\n");
 
 export interface RunDecideOptions {

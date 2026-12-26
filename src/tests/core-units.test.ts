@@ -9,11 +9,13 @@ import { DefaultBudgetTracker } from "../core/budget.js";
 import { projectGraphForDecide } from "../graph/projection.js";
 import { computeBashSignature, normalizeBashCommand } from "../graph/signature.js";
 import { GraphStore, reduceGraph } from "../graph/store.js";
+import { formatCompareReport, formatInspectReport } from "../inspect/formatter.js";
 import { computeRunMetrics } from "../inspect/metrics.js";
+import { formatBaselineSummary } from "../modes/baseline.js";
 import { truncateAndSpillOutput } from "../sandbox/truncation.js";
 import { createDecideTools } from "../tools/decide-tools.js";
 import { validateConditionalFact } from "../tools/submit-fact.js";
-import type { TraceEvent } from "../types/trace.js";
+import type { TraceEvent, TraceRunEndEvent } from "../types/trace.js";
 
 function makeUsage(input: number, output: number, totalTokens?: number, cacheRead = 0): Usage {
   return {
@@ -263,13 +265,29 @@ test("createDecideTools validates supportingFactIds for stop_task(achieved)", as
   assert.equal(blockedRes.isError, undefined);
   assert.equal(decisions.length, 1);
 
-  const okRes = await stopTool.execute("c4", {
+  const exhaustedBadRef = await stopTool.execute("c4", {
+    outcome: "exhausted",
+    summary: "checked all paths",
+    supportingFactIds: ["f999"],
+  });
+  assert.equal(exhaustedBadRef.isError, true);
+  assert.equal(decisions.length, 1);
+
+  const exhaustedEmptyRef = await stopTool.execute("c5", {
+    outcome: "exhausted",
+    summary: "checked all paths",
+    supportingFactIds: [],
+  });
+  assert.equal(exhaustedEmptyRef.isError, undefined);
+  assert.equal(decisions.length, 2);
+
+  const okRes = await stopTool.execute("c6", {
     outcome: "achieved",
     summary: "verified",
     supportingFactIds: ["f001"],
   });
   assert.equal(okRes.isError, undefined);
-  assert.equal(decisions.length, 2);
+  assert.equal(decisions.length, 3);
 });
 
 test("DefaultBudgetTracker enforces deterministic bash-call budget and optional caps", () => {
@@ -457,6 +475,23 @@ test("computeRunMetrics computes all 5 structural comparison signals accurately"
     },
     {
       seq: 5,
+      ts: "2026-12-25T10:00:03.500Z",
+      runId: "r1",
+      arch: "v1",
+      type: "tool_call",
+      mode: "execute",
+      outerRound: 1,
+      stepId: "s001",
+      turnIndex: 1,
+      toolCallId: "b_blocked",
+      toolName: "bash",
+      argsSummary: "echo SHOULD_NOT_COUNT",
+      isError: true,
+      durationMs: 0,
+      repeat: false,
+    },
+    {
+      seq: 6,
       ts: "2026-12-25T10:00:04.000Z",
       runId: "r1",
       arch: "v1",
@@ -474,7 +509,7 @@ test("computeRunMetrics computes all 5 structural comparison signals accurately"
       factValidation: { accepted: false, rejectReason: "missing condition" },
     },
     {
-      seq: 6,
+      seq: 7,
       ts: "2026-12-25T10:00:05.000Z",
       runId: "r1",
       arch: "v1",
@@ -492,7 +527,7 @@ test("computeRunMetrics computes all 5 structural comparison signals accurately"
       factValidation: { accepted: true },
     },
     {
-      seq: 7,
+      seq: 8,
       ts: "2026-12-25T10:00:06.000Z",
       runId: "r1",
       arch: "v1",
@@ -537,5 +572,87 @@ test("computeRunMetrics computes all 5 structural comparison signals accurately"
   // Prompt tokens: (40 + 100) - (100 + 0) = 40 (would be -60 if cacheRead were ignored).
   assert.equal(metrics.postLongOutputContextDeltas[0]?.deltaInputTokens, 40);
   assert.equal(metrics.postLongOutputContextDeltas[0]?.deltaContextChars, 150);
+  assert.equal(metrics.totalBashCalls, 2);
   assert.equal(metrics.actionRepeatRate, 0.5);
+});
+
+test("formatBaselineSummary preserves full text up to 4000 chars and head+tail beyond", () => {
+  const medium = `${"Analysis ".repeat(70)}END_PROOF=ok`;
+  assert.ok(medium.length > 500 && medium.length < 4000);
+  const mediumOut = formatBaselineSummary(medium);
+  assert.ok(mediumOut.includes("END_PROOF=ok"));
+  assert.equal(mediumOut, medium.replace(/\s+/g, " ").trim());
+
+  const huge = `START_MARKER ${"x".repeat(4500)} TAIL_MARKER`;
+  const hugeOut = formatBaselineSummary(huge, 4000);
+  assert.ok(hugeOut.startsWith("START_MARKER"));
+  assert.ok(hugeOut.includes("truncated"));
+  assert.ok(hugeOut.endsWith("TAIL_MARKER"));
+});
+
+test("formatInspectReport renders supportingFactIds and BLOCKED tag, formatCompareReport renders Final Summaries", () => {
+  const trace: TraceEvent[] = [
+    {
+      seq: 1,
+      ts: "2026-12-25T10:00:00.000Z",
+      runId: "r1",
+      arch: "v1",
+      type: "tool_call",
+      mode: "execute",
+      outerRound: 1,
+      stepId: "s001",
+      turnIndex: 3,
+      toolCallId: "b_blk",
+      toolName: "bash",
+      argsSummary: "echo NOPE",
+      isError: true,
+      durationMs: 0,
+      repeat: false,
+    },
+  ];
+  const metrics = computeRunMetrics(trace);
+  const graph = [
+    {
+      seq: 1,
+      ts: "2026-12-25T10:00:01.000Z",
+      runId: "r1",
+      type: "stop" as const,
+      reason: "decider_stop" as const,
+      outcome: "achieved" as const,
+      summary: "V1 proof=ok",
+      supportingFactIds: ["f001", "f002"],
+      outerRoundsCompleted: 1,
+      totalTokensUsed: 0,
+    },
+  ];
+  const inspectText = formatInspectReport("/runs/r1", trace, metrics, graph);
+  assert.ok(inspectText.includes("- outcome: achieved"));
+  assert.ok(inspectText.includes("- supportingFactIds: f001, f002"));
+  assert.ok(inspectText.includes("BLOCKED"));
+
+  const v1End: TraceRunEndEvent = {
+    seq: 2,
+    ts: "2026-12-25T10:00:02.000Z",
+    runId: "r1",
+    arch: "v1",
+    type: "run_end",
+    stopReason: "decider_stop",
+    outcome: "achieved",
+    summary: "V1 proof=ok",
+    metrics,
+  };
+  const baseEnd: TraceRunEndEvent = {
+    seq: 2,
+    ts: "2026-12-25T10:00:02.000Z",
+    runId: "r2",
+    arch: "baseline",
+    type: "run_end",
+    stopReason: "decider_stop",
+    summary: "Base proof=ok",
+    metrics,
+  };
+  const compareText = formatCompareReport("/runs/r1", metrics, "/runs/r2", metrics, v1End, baseEnd);
+  assert.ok(compareText.includes("## Final Summaries"));
+  assert.ok(compareText.includes("- V1 [decider_stop (achieved)]: V1 proof=ok"));
+  assert.ok(compareText.includes("- Baseline [decider_stop]: Base proof=ok"));
 });

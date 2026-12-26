@@ -119,7 +119,7 @@ while (true):
      ├─ Execute 期间：
      │    • 每次 bash 执行完立即落盘超长输出（若超限）、计入 `bash` 预算、计算 actionSignature 与 repeat 标记并写入 trace.jsonl
      │    • 每次 submit_fact 实时校验三字段，缺失即返回 `{ isError: true, content, details }` 让模型补齐（1.11.0 原生支持保留 `details`）；通过则暂存到 stagedFacts[]
-     │    • 探索用满 `stepBashBudget`（默认 15 次）或停手且存在未落图 `bash` 尝试时，经 `finishTurn` + `prepareNextTurn` 切入只读 **CONCLUDE 态**（移除 `bash`/`query_graph`，仅留 `submit_fact`，给 `stepWrapUpGrace` 默认 2 轮收尾，交完即 `terminate: true`）
+     │    • 探索用满 `stepBashBudget`（默认 15 次）或停手且存在未落图 `bash` 尝试时，经 `finishTurn` + `prepareNextTurn` 切入只读 **CONCLUDE 态**（保持工具声明不变以保住 KV Cache 前缀命中，仅注入收尾指令并由 `beforeToolCall` 硬拦截非 `submit_fact` 调用，给 `stepWrapUpGrace` 默认 2 轮收尾，交完即 `terminate: true`）
      └─ Execute 返回后，外层 Loop 原子追加：
           • 所有已校验通过的 fact_recorded 事件
           • 一条 step_completed 事件（含本步 attempts 签名摘要、耗时 `durationMs` 与生成的 factIds）
@@ -131,7 +131,7 @@ while (true):
 > **依赖勘误同步**：执行 `npm install` 实测发现 `@mariozechner/pi-*@0.73.1` 已被官方标记 deprecated，最新正式版已迁移至 **`@earendil-works/pi-agent-core@1.11.0` + `@earendil-works/pi-ai@1.11.0` + `@earendil-works/pi-schema@1.11.0`**（同样纯 ESM、零 `node-gyp`、`node >= 22.19.0`）。关键契约变化已全部同步到下方设计与 `src/types/*`：
 > - `AgentContext` 改为 `{ messages, tools }`，系统提示词与工具声明通过首条 `SystemMessage` 传入；
 > - `shouldStopAfterTurn` 升级为 `finishTurn`（返回 `{ action: "end" | "continue" }`）；
-> - `prepareNextTurn` 在 Execute 切入只读 CONCLUDE 态时将 `tools` 收缩为 `[submit_fact]` 并注入收尾指令；
+> - `prepareNextTurn` 在 Execute 切入只读 CONCLUDE 态时保持 `tools` 声明不变以保住前缀缓存，仅注入收尾指令并配合 `beforeToolCall` 拦截非 `submit_fact` 调用；
 > - `streamFn` 为显式必填参数，通过 `builtinModels()` / `createProvider()` 构建的 `models.streamSimple.bind(models)` 包装 `TraceCollector` 传入；
 > - `AgentToolResult` 原生支持 `isError?: boolean` 且保留 `details`，`tool_execution_end` 与 `AssistantMessage` 原生自带 `durationMs`。
 
@@ -139,10 +139,10 @@ while (true):
 |---|---|---|---|
 | **Loop 入口** | `runAgentLoop`（`agentLoop` 的同内核同步 `emit` 入口，并非改名；每次空 `messages: []` + `[SystemMessage, UserMessage]`，绝不用 `agentLoopContinue`） | `runAgentLoop`（每 Step 重建空 `messages: []`） | `runAgentLoop`（单次完整会话直至结束或熔断） |
 | **工具并发** | `toolExecution: "sequential"` | `toolExecution: "sequential"` | `toolExecution: "sequential"` |
-| **可用工具** | `plan_step`、`stop_task`（仅两工具，`stop_task(outcome="achieved")` 强校验存在 `supportingFactIds`；无 `read_graph_detail`） | 探索期：`bash`、`query_graph`、`submit_fact`；CONCLUDE 态：仅 `submit_fact` | `bash`（仅此 1 个执行工具） |
+| **可用工具** | `plan_step`、`stop_task`（仅两工具，`stop_task(outcome="achieved")` 强校验非空且存在 `supportingFactIds`，其余 outcome 若传入 ID 亦校验存在性；无 `read_graph_detail`） | 探索期：`bash`、`query_graph`、`submit_fact`；CONCLUDE 态：工具声明保持不变（保 KV Cache），`beforeToolCall` 仅放行 `submit_fact` | `bash`（仅此 1 个执行工具） |
 | **单轮直出** | `plan_step` / `stop_task` 返回 `terminate: true` | `submit_fact(finishStep: true)` 返回 `terminate: true` | 模型无 toolCall 时自然结束 |
 | **预算熔断** | `finishTurn` 检查全局预算 + 内部 `maxDecideTurns`（默认 `3`） | `stepBashBudget`（默认 `15`）+ 内部 `stepWrapUpGrace`（默认 `2`）收尾 + 内部防空转 `maxStepTurns`（`max(stepBashBudget+10, 25)`）+ 默认 `maxWallTimeSec` | `finishTurn` 检查默认 `maxWallTimeSec` + 内部宽松防空转 `maxBaselineTurns`（未设步数上限时默认 `500`）+ 可选显式上限 |
-| **上下文来源** | 纯图投影 `projectGraphForDecide(graphState)`（按 Prefix Cache 稳定顺序组织） | 当前 Step 定义 + O(1) 图规模提示（总数与 ID 范围，不塞全历史索引）+ Decide `basedOnFactIds` 展开详情 | 全量历史消息累积（原生单循环） |
+| **上下文来源** | 纯图投影 `projectGraphForDecide(graphState)`（按 Prefix Cache 稳定顺序组织） | 顶层 `# Overall Goal` + 当前 Step 定义 + O(1) 图规模提示（总数与 ID 范围，不塞全历史索引）+ Decide `basedOnFactIds` 展开详情 | 全量历史消息累积（原生单循环） |
 
 ### 4.3 FGS 只追加图（`graph.jsonl`）
 
@@ -158,7 +158,7 @@ while (true):
   1. `# Goal`（静态任务目标）；
   2. `# Graph History`（标题不含可变计数；按 `stepOrder` 严格只追加渲染每个 Step 摘要、`attempts` 一行统计汇总 `bashTime/timeouts/repeats`，仅对 `TIMEOUT`、`[repeat]` 或截断溢出 `ref=...` 的异常命令附明细，并在该 Step 下内联其 `fact_recorded` 的三语义字段：`condition` / `rawObservation` / `untestedVariants`）；
   3. `# Budget`（动态可变区放在底部：轮次、已完 Step/Fact 数、bash 次数、墙钟、token）；
-  4. `# Decision Instructions`（中性领域无关指令：把 `untestedVariants` 视为局部条件边界而非必做清单；明确 `basedOnFactIds` 是 Execute 干净上下文唯一自动展开的事实列表；`stop_task(outcome="achieved")` 须引用真实存在的 `supportingFactIds`）。
+  4. `# Decision Instructions`（中性领域无关指令：把 `untestedVariants` 视为局部条件边界而非必做清单；明确 `basedOnFactIds` 是 Execute 干净上下文唯一自动展开的事实列表；仅当已有 Fact `rawObservation` 直接证明 `# Goal` 时才能调用 `stop_task(outcome="achieved")`，须引用真实存在的 `supportingFactIds` 并在 `summary` 原样附带实证）。
 - **绝不把 Execute 的原始对话过程或长 bash 输出塞进 Decide 上下文**。
 
 ### 4.4 Day 1 两条防御

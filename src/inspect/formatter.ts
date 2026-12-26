@@ -33,6 +33,9 @@ export function formatInspectReport(
   const facts = graphEvents ? graphEvents.filter((g) => g.type === "fact_recorded") : [];
   const steps = graphEvents ? graphEvents.filter((g) => g.type === "step_completed") : [];
 
+  const outcome = runEnd?.outcome ?? stopEv?.outcome;
+  const supportingFactIds = stopEv?.supportingFactIds ?? [];
+
   const lines: string[] = [
     `# Drink Run Inspect`,
     `- runDir: ${runDir}`,
@@ -41,7 +44,8 @@ export function formatInspectReport(
     `- taskId: ${runStart?.taskId ?? "unknown"}`,
     `- model: ${runStart ? `${runStart.modelProfileId} (${runStart.provider}/${runStart.modelId})` : "unknown"}`,
     `- stopReason: ${runEnd?.stopReason ?? stopEv?.reason ?? "missing"}`,
-    ...(runEnd?.outcome ? [`- outcome: ${runEnd.outcome}`] : []),
+    ...(outcome ? [`- outcome: ${outcome}`] : []),
+    ...(supportingFactIds.length > 0 ? [`- supportingFactIds: ${supportingFactIds.join(", ")}`] : []),
     `- summary: ${runEnd?.summary ?? stopEv?.summary ?? "(none)"}`,
     "",
     `## Key Structural Metrics`,
@@ -81,7 +85,7 @@ export function formatInspectReport(
   } else {
     bashCalls.forEach((e, idx) => {
       const stepTag = e.stepId ? `${e.stepId} ` : "";
-      const exitTag = e.timedOut ? "TIMEOUT" : `exit=${e.exitCode ?? "null"}`;
+      const exitTag = e.isError ? "BLOCKED" : e.timedOut ? "TIMEOUT" : `exit=${e.exitCode ?? "null"}`;
       const truncTag = e.truncation?.truncated ? " | truncated" : "";
       const repTag = e.repeat ? " | repeat" : "";
       lines.push(
@@ -151,10 +155,22 @@ export function formatCompareReport(
     ),
     row("actionRepeatRate", pct(v1Metrics.actionRepeatRate), pct(baseMetrics.actionRepeatRate)),
     row("wallTimeMs", String(v1Metrics.wallTimeMs), String(baseMetrics.wallTimeMs)),
+  ];
+
+  if (v1End || baseEnd) {
+    lines.push(
+      "",
+      "## Final Summaries",
+      `- V1 [${formatStopStatus(v1End)}]: ${v1End?.summary ?? "(none)"}`,
+      `- Baseline [${formatStopStatus(baseEnd)}]: ${baseEnd?.summary ?? "(none)"}`,
+    );
+  }
+
+  lines.push(
     "",
     "Note on actionRepeatRate: V1 compares against all persisted prior attempts across reset Execute Steps in graph.jsonl; bare pi baseline compares only against its single continuous session memory. Treat this as a structural difference between the two architectures, not a bug.",
     "Note on wall-clock throughput: When stopping on maxWallTimeSec alone, V1's Decide/Conclude transitions and cache behavior can yield a different bashCalls total than baseline in the same window. Read stopReason together with bashCalls (repeat/total) and bashCallsPerMin; set optional maxTotalBashCalls in task.json to hold interaction count constant.",
-  ];
+  );
 
   return lines.join("\n");
 }

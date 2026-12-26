@@ -16,8 +16,19 @@ const BASELINE_SYSTEM_PROMPT = [
   "You are a single-loop evaluation agent operating inside an isolated Docker container via `bash` (cwd: /workspace).",
   "Complete the stated objective against the target endpoint(s).",
   "If `bash` truncates long output, read the spilled file at `/workspace/.tool_outputs/...` with `sed`/`grep`/`head`/`tail`.",
-  "When done (or unable to proceed further), stop calling tools and provide a concise evidence-grounded summary.",
+  "When done (or unable to proceed further), stop calling tools and provide a concise evidence-grounded summary (including verbatim observed proof/result if the objective is achieved).",
 ].join("\n");
+
+export function formatBaselineSummary(rawText: string, maxChars = 4000): string {
+  const normalized = rawText.replace(/\s+/g, " ").trim();
+  if (!normalized || normalized.length <= maxChars) {
+    return normalized;
+  }
+  const headLen = Math.floor(maxChars / 2);
+  const tailLen = maxChars - headLen;
+  const omitted = normalized.length - maxChars;
+  return `${normalized.slice(0, headLen)} ... [truncated ${omitted} chars] ... ${normalized.slice(normalized.length - tailLen)}`;
+}
 
 function buildBaselineUserPrompt(task: TaskConfig): string {
   const lines = [
@@ -171,14 +182,12 @@ export async function runBaseline(
         : `Reached maxBaselineTurns (${maxBaselineTurns}).`;
     } else {
       stopReason = "decider_stop";
-      summary =
+      const rawText =
         loopRes.lastAssistantMessage?.content
           .filter((c) => c.type === "text")
           .map((c) => c.text)
-          .join(" ")
-          .replace(/\s+/g, " ")
-          .trim()
-          .slice(0, 400) || `Baseline completed in ${loopRes.turnsUsed} turn(s).`;
+          .join(" ") ?? "";
+      summary = formatBaselineSummary(rawText) || `Baseline completed in ${loopRes.turnsUsed} turn(s).`;
     }
   } catch (err) {
     stopReason = options?.signal?.aborted ? "aborted" : "error";

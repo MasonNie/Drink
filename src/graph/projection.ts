@@ -139,7 +139,7 @@ export function projectGraphForDecide(
   lines.push("");
   lines.push("# Decision Instructions");
   lines.push(
-    "- Treat `untestedVariants` as local scope qualifiers explaining what a Fact did NOT test — not as a mandatory checklist.",
+    "- Judge each Fact by its `condition` and `rawObservation`, not by blanket negative claims; treat `untestedVariants` as local scope qualifiers explaining what was NOT tested (not as a mandatory checklist).",
   );
   lines.push(
     "- Reflect on elapsed budget, attempt durations, and diminishing returns before choosing the next direction.",
@@ -148,7 +148,7 @@ export function projectGraphForDecide(
     "- Execute starts with a clean context and automatically receives ONLY the Facts listed in `basedOnFactIds`; include all prerequisite Fact IDs needed for the step.",
   );
   lines.push(
-    "- Call EXACTLY ONE tool: `plan_step` to dispatch the next Step, OR `stop_task` if the objective is achieved, exhausted, or blocked (`achieved` requires existing `supportingFactIds`).",
+    "- Call EXACTLY ONE tool: `plan_step` to dispatch the next Step, OR `stop_task` if the objective is achieved, exhausted, or blocked. Use `outcome=\"achieved\"` ONLY when existing Fact `rawObservation`(s) directly prove `# Goal`: cite those exact `supportingFactIds`, include the verbatim observed proof in `summary`, and stop immediately.",
   );
 
   const renderedPrompt = lines.join("\n");

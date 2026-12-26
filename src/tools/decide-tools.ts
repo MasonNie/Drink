@@ -22,12 +22,13 @@ const StopTaskParamsSchema = obj({
     description: "Why the task is stopping: achieved, exhausted, or blocked.",
   }),
   summary: str({
-    description: "Concise evidence-grounded summary of the final outcome.",
+    description:
+      "Concise evidence-grounded summary of the final outcome. When outcome is 'achieved', include the verbatim observed result/proof from supporting Fact(s).",
   }),
   supportingFactIds: opt(
     arr(str(), {
       description:
-        "Fact IDs supporting the stop decision. Required (non-empty list of existing Fact IDs) when outcome is 'achieved'.",
+        "Fact IDs supporting the stop decision. Required (non-empty list of existing Fact IDs) when outcome is 'achieved'; if provided for any outcome, every ID must exist in Graph History.",
     }),
   ),
 });
@@ -88,8 +89,8 @@ export function createDecideTools(
         };
       }
       const supportingFactIds = (params.supportingFactIds ?? []).map((id) => id.trim()).filter(Boolean);
-      if (validFactIds !== undefined && params.outcome === "achieved") {
-        if (supportingFactIds.length === 0) {
+      if (validFactIds !== undefined) {
+        if (params.outcome === "achieved" && supportingFactIds.length === 0) {
           return {
             isError: true,
             content: [
@@ -101,18 +102,20 @@ export function createDecideTools(
             details: { accepted: false },
           };
         }
-        const missing = supportingFactIds.filter((id) => !validFactIds.has(id));
-        if (missing.length > 0) {
-          return {
-            isError: true,
-            content: [
-              {
-                type: "text",
-                text: `stop_task rejected: unknown supportingFactIds [${missing.join(", ")}]. Cite only existing Fact IDs from Graph History.`,
-              },
-            ],
-            details: { accepted: false },
-          };
+        if (supportingFactIds.length > 0) {
+          const missing = supportingFactIds.filter((id) => !validFactIds.has(id));
+          if (missing.length > 0) {
+            return {
+              isError: true,
+              content: [
+                {
+                  type: "text",
+                  text: `stop_task rejected: unknown supportingFactIds [${missing.join(", ")}]. Cite only existing Fact IDs from Graph History.`,
+                },
+              ],
+              details: { accepted: false },
+            };
+          }
         }
       }
       onDecision({

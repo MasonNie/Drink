@@ -216,6 +216,7 @@ test("Docker E2E smoke: V1 and bare pi baseline produce aligned trace schema, gr
       (ctx) => {
         const tools = getCurrentTools(ctx.messages).map((t) => t.name).sort();
         assert.deepEqual(tools, ["bash", "query_graph", "submit_fact"]);
+        assert.ok(JSON.stringify(ctx.messages).includes("Find the region label for ITEM-150"));
         v1Step = 1;
         return withUsage(
           fauxAssistantMessage(
@@ -399,7 +400,11 @@ test("Docker E2E smoke: V1 and bare pi baseline produce aligned trace schema, gr
         ),
       () =>
         withUsage(
-          fauxAssistantMessage(fauxText("Completed baseline check: ITEM-150 is region=west.")),
+          fauxAssistantMessage(
+            fauxText(
+              `Completed baseline check. ${"Detail note ".repeat(48)}VERIFIED_END_MARKER=west.`,
+            ),
+          ),
           520,
           30,
         ),
@@ -407,6 +412,7 @@ test("Docker E2E smoke: V1 and bare pi baseline produce aligned trace schema, gr
 
     const baseRes = await runBaseline(task, baseModel, { runsDir: tmpRunsDir, runId: "smoke-base" });
     assert.equal(baseRes.stopReason, "decider_stop");
+    assert.ok(baseRes.summary.includes("VERIFIED_END_MARKER=west"));
     assert.equal(baseRes.metrics.repeatBashCalls, 1);
     assert.equal(baseRes.metrics.longOutputCount, 2);
 
@@ -453,6 +459,7 @@ test("Docker E2E smoke: V1 and bare pi baseline produce aligned trace schema, gr
       v1Res.runDir,
     ]);
     assert.ok(inspectOut.stdout.includes("Drink Run Inspect"));
+    assert.ok(inspectOut.stdout.includes("supportingFactIds: f001"));
     assert.ok(inspectOut.stdout.includes("factConditionCompleteRate (graph): 100.0%"));
     assert.ok(inspectOut.stdout.includes("tokenBreakdown:"));
     assert.ok(inspectOut.stdout.includes("postLongOutput dPromptTokens:"));
@@ -478,6 +485,9 @@ test("Docker E2E smoke: V1 and bare pi baseline produce aligned trace schema, gr
     assert.ok(compareOut.stdout.includes("uncachedTokens"));
     assert.ok(compareOut.stdout.includes("dPromptTokens"));
     assert.ok(compareOut.stdout.includes("bashCallsPerMin"));
+    assert.ok(compareOut.stdout.includes("## Final Summaries"));
+    assert.ok(compareOut.stdout.includes("Verified region=west from /catalog"));
+    assert.ok(compareOut.stdout.includes("VERIFIED_END_MARKER=west"));
     assert.ok(compareOut.stdout.includes("structural difference"));
     assert.ok(compareOut.stdout.includes("wall-clock throughput"));
   } finally {
@@ -509,7 +519,7 @@ test("Docker E2E Conclude phase & duplicate runId guard", async () => {
         maxTotalBashCalls: 10,
         maxOuterRounds: 3,
         stepBashBudget: 2,
-        stepWrapUpGrace: 2,
+        stepWrapUpGrace: 3,
         maxDecideTurns: 2,
         maxStepTurns: 10,
         maxWallTimeSec: 60,
@@ -517,7 +527,7 @@ test("Docker E2E Conclude phase & duplicate runId guard", async () => {
     };
 
     const { faux, resolved } = buildFauxResolvedModel();
-    let sawConcludeToolsOnly = false;
+    let sawConcludeToolsPreserved = false;
     faux.setResponses([
       // Decide round 1
       () =>
@@ -550,11 +560,26 @@ test("Docker E2E Conclude phase & duplicate runId guard", async () => {
           120,
           15,
         ),
-      // Conclude grace turn 1: tools MUST be strictly ["submit_fact"]; submit invalid Fact first to test grace retry
+      // Conclude grace turn 1: tool list MUST stay unchanged to preserve KV cache; attempt bash to verify beforeToolCall blocks it
       (ctx) => {
-        const tools = getCurrentTools(ctx.messages).map((t) => t.name);
-        assert.deepEqual(tools, ["submit_fact"]);
-        sawConcludeToolsOnly = true;
+        const tools = getCurrentTools(ctx.messages).map((t) => t.name).sort();
+        assert.deepEqual(tools, ["bash", "query_graph", "submit_fact"]);
+        assert.ok(JSON.stringify(ctx.messages).includes("[CONCLUDE PHASE]"));
+        sawConcludeToolsPreserved = true;
+        return withUsage(
+          fauxAssistantMessage(fauxToolCall("bash", { command: "echo SHOULD_NOT_RUN" }), {
+            stopReason: "toolUse",
+          }),
+          130,
+          15,
+        );
+      },
+      // Conclude grace turn 2: previous bash call MUST be blocked; submit invalid Fact to test grace retry
+      (ctx) => {
+        const last = ctx.messages[ctx.messages.length - 1];
+        assert.equal(last?.role, "toolResult");
+        assert.equal(last.isError, true);
+        assert.ok(JSON.stringify(last.content).includes("CONCLUDE phase active"));
         return withUsage(
           fauxAssistantMessage(
             fauxToolCall("submit_fact", {
@@ -569,7 +594,7 @@ test("Docker E2E Conclude phase & duplicate runId guard", async () => {
           20,
         );
       },
-      // Conclude grace turn 2: valid 3-field Fact -> accepted and terminates Execute immediately
+      // Conclude grace turn 3: valid 3-field Fact -> accepted and terminates Execute immediately
       (ctx) => {
         const last = ctx.messages[ctx.messages.length - 1];
         assert.equal(last?.role, "toolResult");
@@ -608,8 +633,9 @@ test("Docker E2E Conclude phase & duplicate runId guard", async () => {
     ]);
 
     const res = await runV1(task, resolved, { runsDir: tmpRunsDir, runId: "conclude-run" });
-    assert.equal(sawConcludeToolsOnly, true);
+    assert.equal(sawConcludeToolsPreserved, true);
     assert.equal(res.stopReason, "decider_stop");
+    assert.equal(res.metrics.totalBashCalls, 2);
     assert.equal(res.metrics.submitFactAttempts, 2);
     assert.equal(res.metrics.submitFactAccepted, 1);
     assert.equal(res.metrics.factConditionCompleteRate, 1);

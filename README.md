@@ -13,8 +13,8 @@
 - **第一性原理准则**：任何配置、工具、类型或控制逻辑必须证明“删掉会导致架构退化或实验失真”，拒绝出于惯性或“别人有”的叠甲。
 - **外层 Loop（`Decide → Execute → 落事件`）**：正常停机信号仅两个——预算熔断（`budget_exceeded`，默认全局主停机线仅 `maxWallTimeSec: 900`；`maxTotalBashCalls` / `maxOuterRounds` / `maxTotalTokens` 均为可选、默认不限）与 Decider 显式终止（`decider_stop`）。
 - **双模式同核循环**（统一 `runAgentLoop` + `toolExecution: "sequential"`）：
-  - **Decide**：每次从 `graph.jsonl` 按 Prefix Cache 稳定顺序（`Goal → 只追加 Graph History → 动态 Budget`）投影出全新干净上下文（不继承 Execute 对话历史，不用 `agentLoopContinue`；每步 `attempts` 仅渲染汇总耗时与异常/截断/重复明细），严格仅暴露 `plan_step`、`stop_task` 两个工具；规划时须在 `basedOnFactIds` 列齐执行所需的全部前置事实，`stop_task(outcome="achieved")` 强校验引用的 Fact ID 真实存在。
-  - **Execute**：单 Step 独立上下文，图只读（默认仅附 `O(1)` 图规模提示并展开 `basedOnFactIds`），探索期严格仅暴露 `bash`、`query_graph`、`submit_fact` 三个工具；借鉴 Ncode 工具调用预算与 Cairn-Y `execute_conclude` 机制，用满 `stepBashBudget`（默认 `15` 次）或停手且有未落图发现时，自动切入只读 **CONCLUDE 态**（移除 `bash`/`query_graph`，仅保留 `submit_fact`，给 `stepWrapUpGrace` 默认 `2` 轮收尾），避免成果丢失返工。
+  - **Decide**：每次从 `graph.jsonl` 按 Prefix Cache 稳定顺序（`Goal → 只追加 Graph History → 动态 Budget`）投影出全新干净上下文（不继承 Execute 对话历史，不用 `agentLoopContinue`；每步 `attempts` 仅渲染汇总耗时与异常/截断/重复明细），严格仅暴露 `plan_step`、`stop_task` 两个工具；规划时须在 `basedOnFactIds` 列齐执行所需的全部前置事实，`stop_task(outcome="achieved")` 须引用真实存在的 `supportingFactIds` 并在 `summary` 中附带实证（其余 outcome 若传入 ID 亦校验存在性）。
+  - **Execute**：单 Step 独立上下文，图只读（包含顶层 `# Overall Goal`、`O(1)` 图规模提示并展开 `basedOnFactIds`），严格仅暴露 `bash`、`query_graph`、`submit_fact` 三个工具；借鉴 Ncode 工具调用预算与 Cairn-Y `execute_conclude` 机制，用满 `stepBashBudget`（默认 `15` 次）或停手且有未落图发现时，自动切入只读 **CONCLUDE 态**（保持工具声明不变以保住 KV Cache 前缀命中，由 `beforeToolCall` 硬拦截非 `submit_fact` 调用，给 `stepWrapUpGrace` 默认 `2` 轮收尾），避免成果丢失返工。
   - **裸 `pi` 基线**：对照组，同一 `runAgentLoop` 单循环、同一沙箱、同一预算熔断器、同一 `trace.jsonl` Schema，严格仅暴露 `bash` 工具。
 - **Day 1 两条防御**：
   - **条件化 Fact**：`submit_fact` 强制 `condition`（触发条件）、`rawObservation`（原始状态码/输出片段）、`untestedVariants`（非空未测变体列表）三个语义字段，缺失、空白或占位词直接以 `isError: true` 内联拒收。
@@ -89,7 +89,7 @@ node dist/cli.js inspect runs/demo-v1
 node dist/cli.js compare runs/demo-v1 runs/demo-base
 ```
 
-常用参数：`--runs-dir <dir>`（默认 `runs`）、`--run-id <id>`、`--keep-container`（结束时保留容器用于排错）、`--overwrite`（覆盖已有同名运行目录，默认拒绝续写以防污染对照数据）。`inspect` 输出基于 `trace.jsonl` 的紧凑 `Action Timeline`（V1 与基线均可见关键 `bash` 步骤），`compare` 展示 `stopReason (outcome)`、`bashCallsPerMin`、`dPromptTokens`（含缓存完整提示词增量）、`uncachedTokens (input+output)`、`cacheReadTokens`，并区分 `decideLlmCalls` 与 `executeOrBaseLlmCalls`。
+常用参数：`--runs-dir <dir>`（默认 `runs`）、`--run-id <id>`、`--keep-container`（结束时保留容器用于排错）、`--overwrite`（覆盖已有同名运行目录，默认拒绝续写以防污染对照数据）。`inspect` 输出基于 `trace.jsonl` 的紧凑 `Action Timeline`（V1 与基线均可见关键 `bash` 步骤，被拦截动作标为 `BLOCKED`）以及 `stop` 事件的 `supportingFactIds`；`compare` 展示 `stopReason (outcome)`、`bashCallsPerMin`、`dPromptTokens`（含缓存完整提示词增量）、`uncachedTokens (input+output)`、`cacheReadTokens`、双臂最终 `Final Summaries`，并区分 `decideLlmCalls` 与 `executeOrBaseLlmCalls`。
 
 ---
 
