@@ -23,14 +23,15 @@ function buildExecuteSystemPrompt(stepBashBudget: number, stepWrapUpGrace: numbe
     "You complete ONE assigned Step inside an isolated Docker container via `bash` (cwd: /workspace).",
     "The FGS graph is READ-ONLY (`query_graph`). Record verified observations via `submit_fact`; the outer loop persists accepted Facts after this step finishes.",
     "Guidelines:",
-    "1. Keep each Step bounded: as soon as you have a confirmed incremental finding OR a confirmed blocker for this Step's hypothesis, call `submit_fact` with `finishStep: true` immediately. Leave follow-up branches and other endpoints to Decide.",
+    "1. Keep each Step bounded: as soon as you have a confirmed incremental finding OR a confirmed blocker (e.g., rate limiting, lockout, or unreachable dependency), call `submit_fact` with `finishStep: true` immediately; do not idle-wait (e.g., long `sleep`) inside `bash`. Leave follow-up branches to Decide.",
     `2. Step exploration budget: ${stepBashBudget} \`bash\` calls. When this budget is reached, the loop enters a read-only CONCLUDE phase (${stepWrapUpGrace} grace turn(s)) with only \`submit_fact\` available so your findings are never lost.`,
     "3. If `bash` truncates long output, read the spilled file at `/workspace/.tool_outputs/...` with targeted `sed`/`grep`/`head`/`tail` commands.",
-    "4. Every `submit_fact` call MUST include all three semantic fields:",
+    "4. Keep `claim` and `rawObservation` concise and incremental — record only new observations from this step and reference `/workspace` files instead of repeating earlier facts or large blobs.",
+    "5. Every `submit_fact` call MUST include all three semantic fields:",
     "   - `condition`: exact request/auth/method/path/parameter variant tested",
     "   - `rawObservation`: verbatim status code, header/body excerpt, or command output snippet",
-    "   - `untestedVariants`: non-empty list of variations not yet tested",
-    "5. If you receive a `[CONCLUDE PHASE]` instruction, stop exploring immediately and call `submit_fact` with `finishStep: true`.",
+    "   - `untestedVariants`: 1–3 concise local scope qualifiers for this Fact's exact `condition` (do NOT copy open hypotheses or plans from earlier steps)",
+    "6. If you receive a `[CONCLUDE PHASE]` instruction, stop exploring immediately and call `submit_fact` with `finishStep: true`.",
   ].join("\n");
 }
 
@@ -39,11 +40,11 @@ function buildConcludePrompt(stepBashCalls: number, stepWrapUpGrace: number): st
     `[CONCLUDE PHASE]`,
     `Exploration ended after ${stepBashCalls} bash call(s) with unrecorded findings in this step.`,
     `\`bash\` and \`query_graph\` are now DISABLED (only \`submit_fact\` is available, ${stepWrapUpGrace} grace turn(s)).`,
-    "Do NOT speculate or invent results. Immediately call `submit_fact` with `finishStep: true` to persist what you actually observed in this step:",
-    "- `claim`: concise factual summary of verified results (and any files saved under `/workspace`)",
+    "Do NOT speculate or invent results. Immediately call `submit_fact` with `finishStep: true` to persist concise incremental findings actually observed in this step:",
+    "- `claim`: concise factual summary of new verified results (reference `/workspace` files for saved artifacts)",
     "- `condition`: exact request/auth/method/path/command variant tested",
     "- `rawObservation`: verbatim status code, header/body excerpt, or command output snippet",
-    "- `untestedVariants`: explicit non-empty list of variations/next checks not yet completed",
+    "- `untestedVariants`: 1–3 concise local scope qualifiers for this exact condition (do not copy old step plans)",
   ].join("\n");
 }
 
@@ -74,6 +75,15 @@ function buildExecuteUserPrompt(
   if (target.notes) {
     lines.push(`- targetNotes: ${target.notes}`);
   }
+  if (state.factOrder.length > 0) {
+    const range =
+      state.factOrder.length === 1
+        ? state.factOrder[0]
+        : `${state.factOrder[0]}..${state.factOrder[state.factOrder.length - 1]}`;
+    lines.push(
+      `- graphSummary: ${state.factOrder.length} confirmed fact(s) recorded (${range}); only \`basedOnFactIds\` are expanded below — call \`query_graph\` if you need earlier facts or artifacts.`,
+    );
+  }
 
   if (step.basedOnFactIds.length > 0) {
     lines.push("", "# Relevant Confirmed Facts");
@@ -102,8 +112,8 @@ function buildExecuteUserPrompt(
  * `stepWrapUpGrace` turns so confirmed evidence is committed back to `graph.jsonl`.
  */
 export async function runExecute(opts: RunExecuteOptions): Promise<ExecuteOutcome> {
-  const maxStepTurns = opts.budgetConfig.maxStepTurns ?? 15;
-  const stepBashBudget = opts.budgetConfig.stepBashBudget ?? 8;
+  const maxStepTurns = opts.budgetConfig.maxStepTurns ?? 20;
+  const stepBashBudget = opts.budgetConfig.stepBashBudget ?? 15;
   const stepWrapUpGrace = opts.budgetConfig.stepWrapUpGrace ?? 2;
 
   const stagedFacts: ConditionalFactInput[] = [];

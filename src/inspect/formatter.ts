@@ -17,6 +17,10 @@ function avgDelta(values: Array<number | null>): string {
   return `${mean >= 0 ? "+" : ""}${mean.toFixed(1)} (n=${valid.length})`;
 }
 
+function formatDuration(ms: number): string {
+  return ms >= 1000 ? `${(ms / 1000).toFixed(1)}s` : `${ms}ms`;
+}
+
 export function formatInspectReport(
   runDir: string,
   traceEvents: readonly TraceEvent[],
@@ -68,6 +72,24 @@ export function formatInspectReport(
     }
   }
 
+  const bashCalls = traceEvents.filter(
+    (e): e is Extract<TraceEvent, { type: "tool_call" }> => e.type === "tool_call" && e.toolName === "bash",
+  );
+  lines.push("", `## Action Timeline (from trace.jsonl)`);
+  if (bashCalls.length === 0) {
+    lines.push("- (none)");
+  } else {
+    bashCalls.forEach((e, idx) => {
+      const stepTag = e.stepId ? `${e.stepId} ` : "";
+      const exitTag = e.timedOut ? "TIMEOUT" : `exit=${e.exitCode ?? "null"}`;
+      const truncTag = e.truncation?.truncated ? " | truncated" : "";
+      const repTag = e.repeat ? " | repeat" : "";
+      lines.push(
+        `- #${idx + 1} [${stepTag}t=${e.turnIndex} | ${exitTag} | ${formatDuration(e.durationMs)}${truncTag}${repTag}] ${e.argsSummary}`,
+      );
+    });
+  }
+
   return lines.join("\n");
 }
 
@@ -88,7 +110,8 @@ export function formatCompareReport(
     row("Metric", "V1 (FGS Dual-Mode)", "Bare pi Baseline"),
     `| ${"-".repeat(34)} | ${"-".repeat(20)} | ${"-".repeat(20)} |`,
     row("totalLlmCalls", String(v1Metrics.totalLlmCalls), String(baseMetrics.totalLlmCalls)),
-    row("decideLlmCalls", String(v1Metrics.decideLlmCalls), String(baseMetrics.baselineLlmCalls)),
+    row("decideLlmCalls", String(v1Metrics.decideLlmCalls), String(baseMetrics.decideLlmCalls)),
+    row("executeOrBaseLlmCalls", String(v1Metrics.executeLlmCalls), String(baseMetrics.baselineLlmCalls)),
     row("totalTokens", String(v1Metrics.totalTokens), String(baseMetrics.totalTokens)),
     row("uncachedTokens (in+out)", String(v1Metrics.totalUncachedTokens), String(baseMetrics.totalUncachedTokens)),
     row("cacheReadTokens", String(v1Metrics.totalCacheReadTokens), String(baseMetrics.totalCacheReadTokens)),

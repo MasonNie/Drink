@@ -11,6 +11,7 @@ import { computeBashSignature, normalizeBashCommand } from "../graph/signature.j
 import { GraphStore, reduceGraph } from "../graph/store.js";
 import { computeRunMetrics } from "../inspect/metrics.js";
 import { truncateAndSpillOutput } from "../sandbox/truncation.js";
+import { createDecideTools } from "../tools/decide-tools.js";
 import { validateConditionalFact } from "../tools/submit-fact.js";
 import type { TraceEvent } from "../types/trace.js";
 
@@ -158,6 +159,7 @@ test("GraphStore appends, replays via reduceGraph, tracks repeat signatures, and
           commandPreview: "curl -i http://localhost:8080/status",
           exitCode: 0,
           timedOut: false,
+          durationMs: 1250,
           repeat: false,
         },
       ],
@@ -175,12 +177,86 @@ test("GraphStore appends, replays via reduceGraph, tracks repeat signatures, and
     );
     assert.ok(proj.renderedPrompt.includes("untestedVariants: GET /status with X-Demo-Key"));
     assert.ok(proj.renderedPrompt.includes("rawObservation: HTTP/1.1 403 Forbidden"));
+    assert.ok(proj.renderedPrompt.includes("1.3s"));
     assert.ok(proj.renderedPrompt.includes("bashCalls: 2/20 (remaining: 18)"));
     assert.ok(proj.renderedPrompt.includes("plan_step"));
     assert.ok(!proj.renderedPrompt.includes("read_graph_detail"));
+    assert.ok(proj.renderedPrompt.indexOf("# Graph History") < proj.renderedPrompt.indexOf("# Budget"));
+
+    // Prefix stability check across rounds: appending s002/f002 and mutating budget keeps leading prefix identical.
+    await store.append({
+      type: "step_planned",
+      stepId: "s002",
+      goalId: "g001",
+      outerRound: 2,
+      objective: "Retry /status with header",
+      hypothesis: "Header may grant access",
+      basedOnFactIds: ["f001"],
+    });
+    await store.append({
+      type: "fact_recorded",
+      factId: "f002",
+      stepId: "s002",
+      outerRound: 2,
+      claim: "GET /status returns 200 with header",
+      condition: "GET /status with X-Demo-Key: demo",
+      rawObservation: "HTTP/1.1 200 OK",
+      untestedVariants: ["POST /status with X-Demo-Key"],
+    });
+    await store.append({
+      type: "step_completed",
+      stepId: "s002",
+      outerRound: 2,
+      status: "completed",
+      summary: "Confirmed 200",
+      factIds: ["f002"],
+      attempts: [],
+    });
+
+    const replayed2 = reduceGraph("run-1", store.getEvents());
+    const proj2 = projectGraphForDecide(
+      replayed2,
+      { startedAtMs: 0, elapsedMs: 9500, outerRounds: 2, totalBashCalls: 5, totalTokens: 1800, exceeded: false },
+      { maxTotalBashCalls: 20, maxOuterRounds: 5 },
+    );
+    const stablePrefix = proj.renderedPrompt.slice(0, proj.renderedPrompt.indexOf("\n# Budget"));
+    assert.ok(stablePrefix.length > 0);
+    assert.ok(proj2.renderedPrompt.startsWith(stablePrefix));
+    assert.ok(proj2.renderedPrompt.includes("stepsCompleted: 2, factsRecorded: 2"));
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test("createDecideTools validates supportingFactIds for stop_task(achieved)", async () => {
+  const decisions: unknown[] = [];
+  const tools = createDecideTools((d) => decisions.push(d), new Set(["f001"]));
+  const stopTool = tools.find((t) => t.name === "stop_task");
+  assert.ok(stopTool);
+
+  const emptyRes = await stopTool.execute("c1", { outcome: "achieved", summary: "done" });
+  assert.equal(emptyRes.isError, true);
+  assert.equal(decisions.length, 0);
+
+  const missingRes = await stopTool.execute("c2", {
+    outcome: "achieved",
+    summary: "done",
+    supportingFactIds: ["f999"],
+  });
+  assert.equal(missingRes.isError, true);
+  assert.equal(decisions.length, 0);
+
+  const blockedRes = await stopTool.execute("c3", { outcome: "blocked", summary: "unreachable" });
+  assert.equal(blockedRes.isError, undefined);
+  assert.equal(decisions.length, 1);
+
+  const okRes = await stopTool.execute("c4", {
+    outcome: "achieved",
+    summary: "verified",
+    supportingFactIds: ["f001"],
+  });
+  assert.equal(okRes.isError, undefined);
+  assert.equal(decisions.length, 2);
 });
 
 test("DefaultBudgetTracker enforces deterministic bash-call budget and optional token safety cap", () => {

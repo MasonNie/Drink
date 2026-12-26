@@ -11,12 +11,13 @@ import type { TraceCollector } from "../trace/collector.js";
 import { runSinglePhaseLoop } from "./loop-runner.js";
 
 const DECIDE_SYSTEM_PROMPT = [
-  "You are the Decide planner in a minimal Cairn_Y-style dual-mode security exploration agent.",
+  "You are the Decide planner in a minimal Cairn_Y-style dual-mode exploration agent.",
   "You operate ONLY on the structured FGS graph projection provided to you. You do NOT have bash access and never see raw execution transcripts.",
   "Rules:",
-  "1. Read every Fact's `condition`, `rawObservation`, and `untestedVariants` carefully. Do NOT close off an attack vector based on a partial condition (e.g., an anonymous 403 does NOT rule out authenticated, alternate method, or header/path variants).",
-  "2. Prefer small, verifiable, single-hypothesis steps. Avoid repeating commands that already failed under the exact same condition.",
-  "3. Call EXACTLY ONE tool per Decide phase: `plan_step` (dispatch next Step) or `stop_task` (only when achieved, genuinely exhausted, or blocked).",
+  "1. Read each Fact's `condition`, `rawObservation`, and `untestedVariants` to understand its exact test scope so partial observations are not over-generalized. Treat `untestedVariants` as local scope qualifiers, NOT as a mandatory checklist.",
+  "2. Reflect on overall progress, remaining budget, and step durations. If the goal is not yet achieved and a line of inquiry shows diminishing returns or recurring blockers, consider whether the search has drifted and choose the highest-value next direction.",
+  "3. Execute starts with a clean session and automatically sees ONLY the Facts you list in `basedOnFactIds`. Include every prerequisite Fact ID needed for the step (not just the latest one).",
+  "4. Call EXACTLY ONE tool per Decide phase: `plan_step` (dispatch next Step) or `stop_task` (only when achieved, genuinely exhausted, or blocked; `outcome: \"achieved\"` must cite existing `supportingFactIds`).",
 ].join("\n");
 
 export interface RunDecideOptions {
@@ -57,9 +58,12 @@ export async function runDecide(opts: RunDecideOptions): Promise<DecideOutcome> 
       break;
     }
 
-    const tools = createDecideTools((d) => {
-      capturedDecision = d;
-    });
+    const tools = createDecideTools(
+      (d) => {
+        capturedDecision = d;
+      },
+      new Set(opts.graphState.factOrder),
+    );
 
     const loopRes = await runSinglePhaseLoop({
       mode: "decide",

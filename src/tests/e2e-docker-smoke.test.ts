@@ -456,6 +456,14 @@ test("Docker E2E smoke: V1 and bare pi baseline produce aligned trace schema, gr
     assert.ok(inspectOut.stdout.includes("factConditionCompleteRate (graph): 100.0%"));
     assert.ok(inspectOut.stdout.includes("tokenBreakdown:"));
 
+    const baseInspectOut = await execFileAsync(process.execPath, [
+      join(process.cwd(), "dist", "cli.js"),
+      "inspect",
+      baseRes.runDir,
+    ]);
+    assert.ok(baseInspectOut.stdout.includes("Action Timeline"));
+    assert.ok(baseInspectOut.stdout.includes("curl -s"));
+
     const compareOut = await execFileAsync(process.execPath, [
       join(process.cwd(), "dist", "cli.js"),
       "compare",
@@ -463,6 +471,8 @@ test("Docker E2E smoke: V1 and bare pi baseline produce aligned trace schema, gr
       baseRes.runDir,
     ]);
     assert.ok(compareOut.stdout.includes("Drink A/B Structural Comparison"));
+    assert.ok(compareOut.stdout.includes("decideLlmCalls"));
+    assert.ok(compareOut.stdout.includes("executeOrBaseLlmCalls"));
     assert.ok(compareOut.stdout.includes("uncachedTokens"));
     assert.ok(compareOut.stdout.includes("structural difference"));
   } finally {
@@ -613,7 +623,7 @@ test("Docker E2E Conclude phase & duplicate runId guard", async () => {
         withUsage(
           fauxAssistantMessage(
             fauxToolCall("stop_task", {
-              outcome: "achieved",
+              outcome: "blocked",
               summary: "Clean overwrite succeeded.",
             }),
             { stopReason: "toolUse" },

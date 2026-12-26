@@ -11,7 +11,8 @@ const PlanStepParamsSchema = obj({
   }),
   basedOnFactIds: opt(
     arr(str(), {
-      description: "Optional list of Fact IDs (e.g. ['f001']) motivating this step.",
+      description:
+        "Fact IDs (e.g. ['f001', 'f003']) automatically expanded into Execute's clean session. Execute ONLY auto-receives Facts listed here, so include ALL prerequisite Fact IDs needed for this step (endpoints, formats, saved /workspace paths, etc.), not just the latest Fact.",
     }),
   ),
 });
@@ -25,7 +26,8 @@ const StopTaskParamsSchema = obj({
   }),
   supportingFactIds: opt(
     arr(str(), {
-      description: "Optional Fact IDs supporting the stop decision.",
+      description:
+        "Fact IDs supporting the stop decision. Required (non-empty list of existing Fact IDs) when outcome is 'achieved'.",
     }),
   ),
 });
@@ -34,12 +36,15 @@ const StopTaskParamsSchema = obj({
  * Decide toolset: STRICTLY two tools (`plan_step`, `stop_task`).
  * DecideProjection covers the full V1 graph state; no `read_graph_detail` tool exists.
  */
-export function createDecideTools(onDecision: (decision: DecideDecision) => void): AgentTool<any, any>[] {
+export function createDecideTools(
+  onDecision: (decision: DecideDecision) => void,
+  validFactIds?: ReadonlySet<string>,
+): AgentTool<any, any>[] {
   const planStepTool: AgentTool<typeof PlanStepParamsSchema, { accepted: boolean }> = {
     name: "plan_step",
     label: "Plan Step",
     description:
-      "Commit to the next single, minimal, verifiable Execute step. Terminates this Decide turn immediately.",
+      "Commit to the next single, bounded Execute step. Terminates this Decide turn immediately.",
     parameters: PlanStepParamsSchema,
     executionMode: "sequential",
     execute: async (_toolCallId, params) => {
@@ -82,11 +87,39 @@ export function createDecideTools(onDecision: (decision: DecideDecision) => void
           details: { accepted: false },
         };
       }
+      const supportingFactIds = (params.supportingFactIds ?? []).map((id) => id.trim()).filter(Boolean);
+      if (validFactIds !== undefined && params.outcome === "achieved") {
+        if (supportingFactIds.length === 0) {
+          return {
+            isError: true,
+            content: [
+              {
+                type: "text",
+                text: "stop_task rejected: outcome='achieved' requires at least one existing Fact ID in supportingFactIds.",
+              },
+            ],
+            details: { accepted: false },
+          };
+        }
+        const missing = supportingFactIds.filter((id) => !validFactIds.has(id));
+        if (missing.length > 0) {
+          return {
+            isError: true,
+            content: [
+              {
+                type: "text",
+                text: `stop_task rejected: unknown supportingFactIds [${missing.join(", ")}]. Cite only existing Fact IDs from Graph History.`,
+              },
+            ],
+            details: { accepted: false },
+          };
+        }
+      }
       onDecision({
         kind: "stop_task",
         outcome: params.outcome,
         summary,
-        supportingFactIds: (params.supportingFactIds ?? []).map((id) => id.trim()).filter(Boolean),
+        supportingFactIds,
       });
       return {
         content: [{ type: "text", text: "Stop decision accepted." }],

@@ -59,6 +59,7 @@ export function createBashTool(opts: CreateBashToolOptions): AgentTool<typeof Ba
         commandPreview: commandPreview(command, 120),
         exitCode: execRes.exitCode,
         timedOut: execRes.timedOut,
+        durationMs: execRes.durationMs,
         ...(truncated.meta.outputRef ? { outputRef: truncated.meta.outputRef } : {}),
         repeat,
       };

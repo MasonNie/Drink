@@ -2,9 +2,14 @@ import type { BudgetConfig } from "../types/config.js";
 import type { DecideProjection, GraphState } from "../types/graph.js";
 import type { BudgetSnapshot } from "../types/runtime.js";
 
+function formatDuration(ms: number): string {
+  return ms >= 1000 ? `${(ms / 1000).toFixed(1)}s` : `${ms}ms`;
+}
+
 /**
  * Build a clean, bounded text projection of the FGS graph for Decide.
- * Contains Goal + Budget + ALL conditioned Facts + Step summaries.
+ * Contains Goal + append-only Graph History (Steps with inline Facts) + Budget + Instructions.
+ * Dynamic Budget is placed at the bottom so the leading prefix stays cache-stable across rounds.
  * Never includes Execute transcripts or raw long bash outputs.
  */
 export function projectGraphForDecide(
@@ -28,6 +33,69 @@ export function projectGraphForDecide(
     lines.push("- (not initialized)");
   }
 
+  lines.push("");
+  lines.push("# Graph History");
+  const renderedFactIds = new Set<string>();
+
+  for (const stepId of state.stepOrder) {
+    const step = state.steps[stepId];
+    if (!step) continue;
+    const baseFacts = step.basedOnFactIds.length > 0 ? step.basedOnFactIds.join(",") : "none";
+    const outFacts = step.factIds.length > 0 ? step.factIds.join(",") : "none";
+    lines.push(
+      `- [${step.stepId}] round=${step.outerRound} status=${step.status} basedOn=[${baseFacts}] facts=[${outFacts}]`,
+    );
+    lines.push(`  - objective: ${step.objective}`);
+    lines.push(`  - hypothesis: ${step.hypothesis}`);
+    if (step.summary) {
+      lines.push(`  - summary: ${step.summary}`);
+    }
+    if (step.attempts.length > 0) {
+      lines.push(`  - attempts (${step.attempts.length}):`);
+      for (const attempt of step.attempts.slice(-8)) {
+        const exitStr = attempt.timedOut
+          ? "TIMEOUT"
+          : attempt.exitCode === null
+            ? "null"
+            : String(attempt.exitCode);
+        const durStr = attempt.durationMs !== undefined ? `, ${formatDuration(attempt.durationMs)}` : "";
+        const refStr = attempt.outputRef ? ` ref=${attempt.outputRef}` : "";
+        const repStr = attempt.repeat ? " [repeat]" : "";
+        lines.push(`    * (exit=${exitStr}${durStr}${repStr}${refStr}) ${attempt.commandPreview}`);
+      }
+      if (step.attempts.length > 8) {
+        lines.push(`    * (... ${step.attempts.length - 8} earlier attempts omitted)`);
+      }
+    }
+    for (const factId of step.factIds) {
+      const fact = state.facts[factId];
+      if (!fact || renderedFactIds.has(factId)) continue;
+      renderedFactIds.add(factId);
+      lines.push(`  - Fact [${fact.factId}] ${fact.claim}`);
+      lines.push(`    - condition: ${fact.condition}`);
+      lines.push(`    - rawObservation: ${fact.rawObservation}`);
+      lines.push(`    - untestedVariants: ${fact.untestedVariants.join(" | ")}`);
+      if (fact.evidenceRefs && fact.evidenceRefs.length > 0) {
+        lines.push(`    - evidenceRefs: ${fact.evidenceRefs.join(", ")}`);
+      }
+    }
+  }
+
+  // Fallback for any Fact not attached to a step's factIds array.
+  for (const factId of state.factOrder) {
+    if (renderedFactIds.has(factId)) continue;
+    const fact = state.facts[factId];
+    if (!fact) continue;
+    renderedFactIds.add(factId);
+    lines.push(`- Fact [${fact.factId}] (step ${fact.stepId}, round ${fact.outerRound}) ${fact.claim}`);
+    lines.push(`  - condition: ${fact.condition}`);
+    lines.push(`  - rawObservation: ${fact.rawObservation}`);
+    lines.push(`  - untestedVariants: ${fact.untestedVariants.join(" | ")}`);
+    if (fact.evidenceRefs && fact.evidenceRefs.length > 0) {
+      lines.push(`  - evidenceRefs: ${fact.evidenceRefs.join(", ")}`);
+    }
+  }
+
   const remainingRounds = Math.max(0, budgetConfig.maxOuterRounds - budget.outerRounds);
   const elapsedSec = Math.round(budget.elapsedMs / 1000);
   lines.push("");
@@ -35,6 +103,7 @@ export function projectGraphForDecide(
   lines.push(
     `- outerRounds: ${budget.outerRounds}/${budgetConfig.maxOuterRounds} (remaining: ${remainingRounds})`,
   );
+  lines.push(`- stepsCompleted: ${state.stepOrder.length}, factsRecorded: ${state.factOrder.length}`);
   if (budgetConfig.maxTotalBashCalls && budgetConfig.maxTotalBashCalls > 0) {
     const remainingBash = Math.max(0, budgetConfig.maxTotalBashCalls - budget.totalBashCalls);
     lines.push(
@@ -56,67 +125,18 @@ export function projectGraphForDecide(
   }
 
   lines.push("");
-  lines.push(`# Confirmed Facts (${state.factOrder.length})`);
-  if (state.factOrder.length === 0) {
-    lines.push("- (none yet)");
-  } else {
-    for (const factId of state.factOrder) {
-      const fact = state.facts[factId];
-      if (!fact) continue;
-      lines.push(`- [${fact.factId}] (step ${fact.stepId}, round ${fact.outerRound}) ${fact.claim}`);
-      lines.push(`  - condition: ${fact.condition}`);
-      lines.push(`  - rawObservation: ${fact.rawObservation}`);
-      lines.push(`  - untestedVariants: ${fact.untestedVariants.join(" | ")}`);
-      if (fact.evidenceRefs && fact.evidenceRefs.length > 0) {
-        lines.push(`  - evidenceRefs: ${fact.evidenceRefs.join(", ")}`);
-      }
-    }
-  }
-
-  lines.push("");
-  lines.push(`# Step History (${state.stepOrder.length})`);
-  if (state.stepOrder.length === 0) {
-    lines.push("- (none yet)");
-  } else {
-    for (const stepId of state.stepOrder) {
-      const step = state.steps[stepId];
-      if (!step) continue;
-      const baseFacts = step.basedOnFactIds.length > 0 ? step.basedOnFactIds.join(",") : "none";
-      const outFacts = step.factIds.length > 0 ? step.factIds.join(",") : "none";
-      lines.push(
-        `- [${step.stepId}] round=${step.outerRound} status=${step.status} basedOn=[${baseFacts}] facts=[${outFacts}]`,
-      );
-      lines.push(`  - objective: ${step.objective}`);
-      lines.push(`  - hypothesis: ${step.hypothesis}`);
-      if (step.summary) {
-        lines.push(`  - summary: ${step.summary}`);
-      }
-      if (step.attempts.length > 0) {
-        lines.push(`  - attempts (${step.attempts.length}):`);
-        for (const attempt of step.attempts.slice(-8)) {
-          const exitStr = attempt.timedOut
-            ? "TIMEOUT"
-            : attempt.exitCode === null
-              ? "null"
-              : String(attempt.exitCode);
-          const refStr = attempt.outputRef ? ` ref=${attempt.outputRef}` : "";
-          const repStr = attempt.repeat ? " [repeat]" : "";
-          lines.push(`    * (exit=${exitStr}${repStr}${refStr}) ${attempt.commandPreview}`);
-        }
-        if (step.attempts.length > 8) {
-          lines.push(`    * (... ${step.attempts.length - 8} earlier attempts omitted)`);
-        }
-      }
-    }
-  }
-
-  lines.push("");
   lines.push("# Decision Instructions");
   lines.push(
-    "- Inspect all Facts carefully, especially `condition` and `untestedVariants`, before ruling out any attack path.",
+    "- Treat `untestedVariants` as local scope qualifiers explaining what a Fact did NOT test — not as a mandatory checklist.",
   );
   lines.push(
-    "- Call EXACTLY ONE tool: `plan_step` to dispatch the next minimal, verifiable Step, OR `stop_task` if the objective is achieved, exhausted, or blocked.",
+    "- Reflect on elapsed budget, attempt durations, and diminishing returns before choosing the next direction.",
+  );
+  lines.push(
+    "- Execute starts with a clean context and automatically receives ONLY the Facts listed in `basedOnFactIds`; include all prerequisite Fact IDs needed for the step.",
+  );
+  lines.push(
+    "- Call EXACTLY ONE tool: `plan_step` to dispatch the next Step, OR `stop_task` if the objective is achieved, exhausted, or blocked (`achieved` requires existing `supportingFactIds`).",
   );
 
   const renderedPrompt = lines.join("\n");

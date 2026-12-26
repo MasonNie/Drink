@@ -67,10 +67,10 @@ export const DEFAULT_BUDGET_CONFIG: Required<
 > = {
   maxTotalBashCalls: 80,
   maxOuterRounds: 12,
-  stepBashBudget: 8,
+  stepBashBudget: 15,
   stepWrapUpGrace: 2,
   maxDecideTurns: 3,
-  maxStepTurns: 15,
+  maxStepTurns: 20,
   maxWallTimeSec: 900,
 };
 

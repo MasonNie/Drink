@@ -15,7 +15,7 @@ const SubmitFactParamsSchema = obj({
   }),
   untestedVariants: arr(str(), {
     description:
-      "Required: explicit non-empty list of variations NOT yet tested (e.g. authenticated cookie, POST method, alternate headers/paths).",
+      "Required: 1-3 concise local scope qualifiers for THIS specific condition that were NOT tested (e.g. authenticated cookie, POST method). Do NOT treat this as a global todo list or copy earlier steps' plans.",
   }),
   evidenceRefs: opt(
     arr(str(), {

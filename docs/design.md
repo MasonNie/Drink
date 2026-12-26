@@ -113,10 +113,10 @@ while (true):
      ├─ Execute 期间：
      │    • 每次 bash 执行完立即落盘超长输出（若超限）、计入 `bash` 预算、计算 actionSignature 与 repeat 标记并写入 trace.jsonl
      │    • 每次 submit_fact 实时校验三字段，缺失即返回 `{ isError: true, content, details }` 让模型补齐（1.11.0 原生支持保留 `details`）；通过则暂存到 stagedFacts[]
-     │    • 探索用满 `stepBashBudget`（默认 8 次）或停手且存在未落图 `bash` 尝试时，经 `finishTurn` + `prepareNextTurn` 切入只读 **CONCLUDE 态**（移除 `bash`/`query_graph`，仅留 `submit_fact`，给 `stepWrapUpGrace` 默认 2 轮收尾，交完即 `terminate: true`）
+     │    • 探索用满 `stepBashBudget`（默认 15 次）或停手且存在未落图 `bash` 尝试时，经 `finishTurn` + `prepareNextTurn` 切入只读 **CONCLUDE 态**（移除 `bash`/`query_graph`，仅留 `submit_fact`，给 `stepWrapUpGrace` 默认 2 轮收尾，交完即 `terminate: true`）
      └─ Execute 返回后，外层 Loop 原子追加：
           • 所有已校验通过的 fact_recorded 事件
-          • 一条 step_completed 事件（含本步 attempts 签名摘要与生成的 factIds）
+          • 一条 step_completed 事件（含本步 attempts 签名摘要、耗时 `durationMs` 与生成的 factIds）
   4. 再次检查是否已在 Execute 内触发预算熔断 -> 若是则落 stop(reason="budget_exceeded") 退出，否则进入下一轮 Decide
 ```
 
@@ -133,10 +133,10 @@ while (true):
 |---|---|---|---|
 | **Loop 入口** | `runAgentLoop`（`agentLoop` 的同内核同步 `emit` 入口，并非改名；每次空 `messages: []` + `[SystemMessage, UserMessage]`，绝不用 `agentLoopContinue`） | `runAgentLoop`（每 Step 重建空 `messages: []`） | `runAgentLoop`（单次完整会话直至结束或熔断） |
 | **工具并发** | `toolExecution: "sequential"` | `toolExecution: "sequential"` | `toolExecution: "sequential"` |
-| **可用工具** | `plan_step`、`stop_task`（仅两工具，由 `DecideProjection` 完整覆盖 V1 图状态） | 探索期：`bash`、`query_graph`、`submit_fact`；CONCLUDE 态：仅 `submit_fact` | `bash`（仅此 1 个执行工具） |
+| **可用工具** | `plan_step`、`stop_task`（仅两工具，`stop_task(outcome="achieved")` 强校验存在 `supportingFactIds`；无 `read_graph_detail`） | 探索期：`bash`、`query_graph`、`submit_fact`；CONCLUDE 态：仅 `submit_fact` | `bash`（仅此 1 个执行工具） |
 | **单轮直出** | `plan_step` / `stop_task` 返回 `terminate: true` | `submit_fact(finishStep: true)` 返回 `terminate: true` | 模型无 toolCall 时自然结束 |
-| **预算熔断** | `finishTurn` 检查全局预算 + `maxDecideTurns` | `stepBashBudget` + `stepWrapUpGrace` 只读收尾 + 全局确定性预算 + 可选 `maxTotalTokens` 安全阀 | `finishTurn` 检查全局 `maxTotalBashCalls` + `maxWallTimeSec` + `maxBaselineTurns` + 可选 `maxTotalTokens` |
-| **上下文来源** | 纯图投影 `projectGraphForDecide(graphState)` | 当前 Step 定义 + 关联 Fact 摘要 + 历史失败签名提示 | 全量历史消息累积（原生单循环） |
+| **预算熔断** | `finishTurn` 检查全局预算 + `maxDecideTurns` | `stepBashBudget`（默认 `15`）+ `maxStepTurns`（默认 `20`）+ `stepWrapUpGrace` 只读收尾 + 全局确定性预算 + 可选 `maxTotalTokens` 安全阀 | `finishTurn` 检查全局 `maxTotalBashCalls` + `maxWallTimeSec` + `maxBaselineTurns` + 可选 `maxTotalTokens` |
+| **上下文来源** | 纯图投影 `projectGraphForDecide(graphState)`（按 Prefix Cache 稳定顺序组织） | 当前 Step 定义 + O(1) 图规模提示（总数与 ID 范围，不塞全历史索引）+ Decide `basedOnFactIds` 展开详情 | 全量历史消息累积（原生单循环） |
 
 ### 4.3 FGS 只追加图（`graph.jsonl`）
 
@@ -144,15 +144,15 @@ while (true):
 1. `goal_init`：记录任务 `goalId`、`objective`、`target`、`createdAt`。
 2. `step_planned`：记录 `stepId`、`outerRound`、`objective`、`hypothesis`、`basedOnFactIds`。
 3. `fact_recorded`：记录 `factId`、`stepId`、`claim`、`condition`、`rawObservation`、`untestedVariants`、`evidenceRefs`。
-4. `step_completed`：记录 `stepId`、`status`（`completed | budget_stopped | max_turns | error`）、`attempts`（每条 `bash` 动作的 `actionSignature`、`commandPreview`、`exitCode`、`outputRef`、`repeat`）、`factIds`、`summary`。
+4. `step_completed`：记录 `stepId`、`status`（`completed | budget_stopped | max_turns | error`）、`attempts`（每条 `bash` 动作的 `actionSignature`、`commandPreview`、`exitCode`、`durationMs?`、`outputRef`、`repeat`）、`factIds`、`summary`。
 5. `stop`：记录 `reason`（`decider_stop | budget_exceeded | error | aborted`）、`outcome`、`summary`、`supportingFactIds`。
 
 **Decide 图投影规则（`projectGraphForDecide`）**：
-- 保持有界、结构化纯文本/YAML 风格摘要，完整覆盖 V1 规模下的图状态（因此 Decide 无需额外 `read_graph_detail` 工具），包含：
-  1. 当前 `Goal` 与剩余预算（剩余轮次/token 比例）；
-  2. 全部已确认 `Facts`（完整保留三语义字段：`condition` / `rawObservation` / `untestedVariants`，保证 Decide 看清未测变体，避免 403 误判封死路径）；
-  3. 历史 `Steps` 摘要（每步目标、状态、关联 Fact ID、失败/尝试命令短预览与退出码）；
-  4. 明确指令：若目标达成或路径穷尽则调 `stop_task`，否则规划下一个最小可验证 Step 并调 `plan_step`。
+- 为最大化跨轮 Prefix Cache 命中率，投影按“静态 → 只追加历史 → 动态尾部”顺序输出：
+  1. `# Goal`（静态任务目标）；
+  2. `# Graph History`（标题不含可变计数；按 `stepOrder` 严格只追加渲染每个 Step 摘要、attempts 退出码与被动 `durationMs` 耗时，并在该 Step 下内联其 `fact_recorded` 的三语义字段：`condition` / `rawObservation` / `untestedVariants`）；
+  3. `# Budget`（动态可变区放在底部：轮次、已完 Step/Fact 数、bash 次数、墙钟、token）；
+  4. `# Decision Instructions`（中性领域无关指令：把 `untestedVariants` 视为局部条件边界而非必做清单；明确 `basedOnFactIds` 是 Execute 干净上下文唯一自动展开的事实列表；`stop_task(outcome="achieved")` 须引用真实存在的 `supportingFactIds`）。
 - **绝不把 Execute 的原始对话过程或长 bash 输出塞进 Decide 上下文**。
 
 ### 4.4 Day 1 两条防御

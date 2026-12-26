@@ -56,6 +56,8 @@ export interface ActionAttemptRecord {
   commandPreview: string;
   exitCode: number | null;
   timedOut: boolean;
+  /** Execution wall-clock duration in milliseconds (optional for backward compatibility). */
+  durationMs?: number;
   /** Container-visible pointer if output was truncated and spilled to `/workspace/.tool_outputs/`. */
   outputRef?: string;
   /** True if this signature already existed in prior graph attempts or earlier in the same step. */
